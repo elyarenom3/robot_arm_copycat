@@ -96,7 +96,8 @@ def test_checks_move_nothing_without_permission(pty_arm, monkeypatch):
                          ids=["working", "base stuck", "elbow stuck", "roll stuck"])
 def test_move_check(pty_arm, monkeypatch, stuck, passes):
     monkeypatch.setattr("builtins.input", lambda q: "y")
-    monkeypatch.setattr(check, "MOVE_TIME", 2.6)
+    monkeypatch.setattr(check, "MOVE_TIME", 1.8)
+    monkeypatch.setattr(check, "PAUSE", 0)
     pty_arm.arm.sag = [-0.043, 0.011, 0.052, 0.002, 0.015, 0.0]     # measured on a real arm
     pty_arm.arm.stuck = stuck
     link = SerialLink(pty_arm.port)

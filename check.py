@@ -24,7 +24,8 @@ from roarm_hand.kinematics import pose_of
 from roarm_hand.link import ArmError, HttpLink, SerialLink, grip_cmd
 
 WINDOW = "Hand check"
-MOVE_TIME = 4.0     # seconds for each move in check_move
+MOVE_TIME = 3.0     # seconds for each move in check_move
+PAUSE = 1.5         # seconds between announcing a move and making it
 
 
 def result(ok, words):
@@ -114,42 +115,55 @@ def check_gripper(link, args):
 
 
 def check_move(link, args):
-    print("The arm will go to its start pose if it's far from it, then make small slow moves\n"
-          "left, right, up, down, forward and back, and turn the jaws. Clear about 50 cm around it and keep a hand\n"
-          "on its power switch. Ctrl+C stops it.")
+    print("The arm will go to its start pose if it's far from it, then make seven small slow moves.\n"
+          "Each one is announced before it happens, and the arm goes back to the middle after it.\n"
+          "Clear about 50 cm around the arm and keep a hand on its power switch. Ctrl+C stops it.")
     confirm("Ready?")
     follower = Follower(link, speed=0.4)
     follower.start()
+    centre = {"base": 0.0, "r": sum(cfg.REACH) / 2, "z": 200.0, "roll": 0.0}
+    moves = [("LEFT (the arm's own left)", {"base": 0.25}), ("RIGHT (the arm's own right)", {"base": -0.25}),
+             ("UP", {"z": 240.0}), ("DOWN", {"z": 130.0}),
+             ("FORWARD, away from its base", {"r": centre["r"] + 50}),
+             ("BACK, towards its base", {"r": centre["r"] - 50}),
+             ("JAWS CLOCKWISE, seen from behind the arm", {"roll": 0.8})]
+
+    def go(goal):
+        began = time.monotonic()
+        while time.monotonic() - began < MOVE_TIME:
+            if follower.state != FOLLOWING:
+                raise ArmError(follower.message or "The arm didn't start.")
+            follower.set_target(goal)
+            time.sleep(0.05)
+
     ok = True
     try:
         follower.ask(FOLLOWING)
         deadline = time.monotonic() + 20
         while follower.state != FOLLOWING and not follower.message and time.monotonic() < deadline:
             time.sleep(0.05)
-        centre = {"base": 0.0, "r": sum(cfg.REACH) / 2, "z": 200.0, "roll": 0.0}
-        moves = [("start", {}), ("left", {"base": 0.25}), ("right", {"base": -0.25}), ("up", {"z": 240.0}),
-                 ("down", {"z": 130.0}), ("forward", {"r": centre["r"] + 50}), ("back", {"r": centre["r"] - 50}),
-                 ("jaws turn clockwise, seen from behind the arm", {"roll": 0.8}),
-                 ("start", {})]
+        print("\nGoing to the middle first.")
+        go(centre)
         for name, change in moves:
+            print(f"\nNow moving {name}")
+            time.sleep(PAUSE)
             goal = {**centre, **change}
-            began = time.monotonic()
-            while time.monotonic() - began < MOVE_TIME and follower.state == FOLLOWING:
-                follower.set_target(goal)
-                time.sleep(0.05)
-            if follower.state != FOLLOWING:
-                return result(False, follower.message or "the arm didn't start")
+            go(goal)
             pose = pose_of(link.read_joints())
             # The arm sags 2 cm or so, but every move is bigger than these limits.
             off = math.hypot(pose["r"] - goal["r"], pose["z"] - goal["z"])
             turned, rolled = abs(pose["base"] - goal["base"]), abs(pose["roll"] - goal["roll"])
             ok &= result(off < 35 and turned < 0.12 and rolled < 0.15,
-                         f"{name}: {off:.0f} mm, {math.degrees(turned):.0f}° turn and "
-                         f"{math.degrees(rolled):.0f}° jaw rotation from the target")
+                         f"ended within {off:.0f} mm, {math.degrees(turned):.0f}° of turn and "
+                         f"{math.degrees(rolled):.0f}° of jaw rotation")
+            print("        going back to the middle")
+            go(centre)
+    except ArmError as e:
+        return result(False, str(e))
     finally:
         follower.ask(PAUSED)
         follower.stop()
-    print("Did it move in the directions printed (its own left and right)? If not, don't go further.")
+    print("\nDid it go the way each line said? If not, don't go further.")
     return ok
 
 
