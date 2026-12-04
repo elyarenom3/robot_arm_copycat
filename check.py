@@ -1,0 +1,175 @@
+#!/usr/bin/env python3
+"""Checks to run before following your hand for the first time, in this order:
+
+    python check.py camera      your webcam sees your hand opening and closing (no arm needed)
+    python check.py arm         the arm answers; nothing is told to move
+    python check.py gripper     only the gripper moves
+    python check.py move        the whole arm makes small, slow moves
+"""
+
+import argparse
+import json
+import math
+import statistics
+import time
+
+import cv2
+
+from hand_follow import open_camera
+from roarm_hand import config as cfg
+from roarm_hand.display import draw_hand, text
+from roarm_hand.follower import FOLLOWING, PAUSED, Follower
+from roarm_hand.hand import HandTracker
+from roarm_hand.kinematics import pose_of
+from roarm_hand.link import ArmError, HttpLink, SerialLink, grip_cmd
+
+WINDOW = "Hand check"
+
+
+def result(ok, words):
+    print(("  PASS  " if ok else "  FAIL  ") + words)
+    return ok
+
+
+def confirm(question):
+    if input(f"{question} [y/N] ").strip().lower() != "y":
+        raise SystemExit("Stopped. Nothing was moved.")
+
+
+# ---- camera
+
+def watch(cap, tracker, start, words, seconds=3.0):
+    """Show the camera with an instruction and return the openness seen in each frame."""
+    seen, began = [], None
+    while began is None or time.monotonic() - began < seconds + 1:
+        ok, frame = cap.read()
+        if not ok:
+            raise SystemExit("The camera stopped sending pictures.")
+        frame = cv2.flip(frame, 1)
+        hand = tracker.find(frame, time.monotonic() - start)
+        if hand:
+            draw_hand(frame, hand)
+            began = began or time.monotonic()
+            if time.monotonic() - began > 1:      # a second to get into position
+                seen.append(hand.openness)
+        text(frame, words if hand else words + " (show your hand)", 10, 34, (0, 170, 255), 0.8, 2)
+        if hand:
+            text(frame, f"{hand.openness:.2f}", 10, 66, size=0.7)
+        cv2.imshow(WINDOW, frame)
+        if cv2.waitKey(1) & 0xFF in (27, ord("q")):
+            raise SystemExit("Stopped.")
+    return seen
+
+
+def check_camera(args):
+    cap, tracker = open_camera(args.camera), HandTracker()
+    start = time.monotonic()
+    print("Follow the instructions in the video window.")
+    try:
+        opened = watch(cap, tracker, start, "Hold your hand OPEN")
+        closed = watch(cap, tracker, start, "Now make a FIST")
+    finally:
+        tracker.close()
+        cap.release()
+        cv2.destroyAllWindows()
+    if not result(len(opened) > 10 and len(closed) > 10, "your hand was tracked steadily"):
+        print("        Try better light, a plain background, or --camera 1.")
+        return False
+    o, c = statistics.median(opened), statistics.median(closed)
+    ok = result(o >= cfg.OPEN, f"open hand reads {o:.2f} (needs {cfg.OPEN} or more)")
+    ok &= result(c <= cfg.FIST, f"fist reads {c:.2f} (needs {cfg.FIST} or less)")
+    if not ok:
+        print(f"        In roarm_hand/config.py set OPEN to about {o - 0.1:.2f} and FIST to about {c + 0.1:.2f}.")
+    return ok
+
+
+# ---- arm
+
+def check_arm(link, args):
+    joints = link.read_joints()
+    result(True, "the arm answers")
+    names = ("base", "shoulder", "elbow", "wrist", "roll", "gripper")
+    print("        " + "  ".join(f"{n} {math.degrees(q):.0f}°" for n, q in zip(names, joints)))
+    pose = pose_of(joints)
+    here = (pose["r"] * math.cos(pose["base"]), pose["r"] * math.sin(pose["base"]), pose["z"])
+    report = json.loads(link.report)
+    reported = [report.get(k) for k in "xyz"]
+    if None in reported:
+        return result(False, "the arm's report has no x, y, z")
+    off = math.dist(here, reported)
+    return result(off < 15, f"our geometry matches the arm's to {off:.0f} mm (needs under 15)")
+
+
+def check_gripper(link, args):
+    link.read_joints()
+    confirm("The gripper will open and close twice. Keep fingers clear. Ready?")
+    ok = True
+    for name, goal in (("open", cfg.GRIP_OPEN), ("closed", cfg.GRIP_CLOSED)) * 2:
+        link.send(grip_cmd(goal))
+        time.sleep(1.5)
+        got = link.read_joints()[5]
+        ok &= result(abs(got - goal) < 0.25, f"gripper {name}: sent {goal:.2f}, reached {got:.2f}")
+    return ok
+
+
+def check_move(link, args):
+    print("The arm will go to its start pose if it's far from it, then make small slow moves\n"
+          "left, right, up, down, forward and back. Clear about 50 cm around it and keep a hand\n"
+          "on its power switch. Ctrl+C stops it.")
+    confirm("Ready?")
+    follower = Follower(link, speed=0.4)
+    follower.start()
+    ok = True
+    try:
+        follower.ask(FOLLOWING)
+        deadline = time.monotonic() + 20
+        while follower.state != FOLLOWING and not follower.message and time.monotonic() < deadline:
+            time.sleep(0.05)
+        centre = {"base": 0.0, "r": sum(cfg.REACH) / 2, "z": 200.0}
+        moves = [("start", {}), ("left", {"base": 0.25}), ("right", {"base": -0.25}), ("up", {"z": 240.0}),
+                 ("down", {"z": 130.0}), ("forward", {"r": centre["r"] + 50}), ("back", {"r": centre["r"] - 50}),
+                 ("start", {})]
+        for name, change in moves:
+            goal = {**centre, **change}
+            began = time.monotonic()
+            while time.monotonic() - began < 4 and follower.state == FOLLOWING:
+                follower.set_target(goal)
+                time.sleep(0.05)
+            if follower.state != FOLLOWING:
+                return result(False, follower.message or "the arm didn't start")
+            pose = pose_of(link.read_joints())
+            near = abs(pose["base"] - goal["base"]) < 0.08 and math.hypot(pose["r"] - goal["r"],
+                                                                         pose["z"] - goal["z"]) < 20
+            ok &= result(near, name)
+    finally:
+        follower.ask(PAUSED)
+        follower.stop()
+    print("Did it move in the directions printed (its own left and right)? If not, don't go further.")
+    return ok
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("check", choices=("camera", "arm", "gripper", "move"))
+    ap.add_argument("--camera", default="0")
+    ap.add_argument("--serial", metavar="PORT")
+    ap.add_argument("--ip")
+    args = ap.parse_args()
+    if args.check == "camera":
+        raise SystemExit(0 if check_camera(args) else 1)
+    link = None
+    try:
+        link = HttpLink(args.ip) if args.ip else SerialLink(args.serial)
+        ok = {"arm": check_arm, "gripper": check_gripper, "move": check_move}[args.check](link, args)
+    except ArmError as e:
+        ok = result(False, str(e))
+    except KeyboardInterrupt:
+        raise SystemExit("\nStopped. The arm holds its position.")
+    finally:
+        if link:
+            link.close()
+    raise SystemExit(0 if ok else 1)
+
+
+if __name__ == "__main__":
+    main()

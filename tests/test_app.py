@@ -1,0 +1,116 @@
+"""Runs the real programs with a video instead of a webcam and a fake arm on a virtual USB port."""
+
+import argparse
+import time
+
+import cv2
+import pytest
+
+import check
+import hand_follow
+from roarm_hand import config as cfg
+from roarm_hand.link import SerialLink
+from test_hand import camera_picture
+
+
+class FakeCamera:
+    """Shows an open hand, then a fist, then an open hand again."""
+
+    def __init__(self, names, seconds):
+        self.pictures = [camera_picture(n) for n in names]
+        self.seconds = seconds
+        self.start = None
+
+    def read(self):
+        self.start = self.start or time.monotonic()
+        time.sleep(1 / 30)
+        i = int((time.monotonic() - self.start) / self.seconds)
+        return i < len(self.pictures), self.pictures[min(i, len(self.pictures) - 1)].copy()
+
+    def release(self):
+        pass
+
+
+@pytest.fixture
+def screen(monkeypatch):
+    """Replaces the video window. Keys put in the list are pressed one per frame."""
+    keys, frames = [], []
+    monkeypatch.setattr(cv2, "namedWindow", lambda *a: None)
+    monkeypatch.setattr(cv2, "imshow", lambda name, frame: frames.append(frame))
+    monkeypatch.setattr(cv2, "waitKey", lambda ms: ord(keys.pop(0)) if keys else -1)
+    monkeypatch.setattr(cv2, "getWindowProperty", lambda *a: 1)
+    monkeypatch.setattr(cv2, "destroyAllWindows", lambda: None)
+    return keys, frames
+
+
+@pytest.mark.parametrize("extra", [[], ["--gripper-only"]], ids=["whole arm", "gripper only"])
+def test_gripper_opens_and_closes_with_the_hand(pty_arm, screen, extra):
+    keys, frames = screen
+    keys.append(" ")
+    link = SerialLink(pty_arm.port)
+    link.read_joints()
+    camera = FakeCamera(["open_hand.jpg", "fist.jpg", "open_hand.jpg"], seconds=2.5)
+    grips = []
+    original = camera.read
+
+    def read():
+        pty_arm.arm.advance()
+        grips.append((time.monotonic(), pty_arm.arm.joints[5]))
+        return original()
+
+    camera.read = read
+    hand_follow.run(link, camera, hand_follow.parse_args(extra))
+    link.close()
+
+    def grip_at(seconds):
+        return min(grips, key=lambda g: abs(g[0] - camera.start - seconds))[1]
+
+    assert grip_at(2.4) == pytest.approx(cfg.GRIP_OPEN, abs=0.1)
+    assert grip_at(4.9) == pytest.approx(cfg.GRIP_CLOSED, abs=0.1)
+    assert grip_at(7.4) == pytest.approx(cfg.GRIP_OPEN, abs=0.1)
+    kinds = {c["T"] for c in pty_arm.arm.commands}
+    assert kinds == ({105, 106} if extra else {105, 102})
+    assert frames
+
+
+def test_arm_and_gripper_checks_pass_on_a_working_arm(pty_arm, monkeypatch, capsys):
+    monkeypatch.setattr("builtins.input", lambda q: "y")
+    link = SerialLink(pty_arm.port)
+    assert check.check_gripper(link, None)
+    pty_arm.arm.stuck = {5}
+    assert not check.check_gripper(link, None)
+    link.close()
+
+
+def test_checks_move_nothing_without_permission(pty_arm, monkeypatch):
+    monkeypatch.setattr("builtins.input", lambda q: "")
+    link = SerialLink(pty_arm.port)
+    for step in (check.check_gripper, check.check_move):
+        with pytest.raises(SystemExit):
+            step(link, None)
+    link.close()
+    assert {c["T"] for c in pty_arm.arm.commands} <= {105}
+
+
+def test_move_check(pty_arm, monkeypatch):
+    monkeypatch.setattr("builtins.input", lambda q: "y")
+    link = SerialLink(pty_arm.port)
+    assert check.check_move(link, None)
+    link.close()
+
+
+def test_arm_check_only_reads(pty_arm, capsys):
+    link = SerialLink(pty_arm.port)
+    assert check.check_arm(link, None)
+    link.report = link.report.replace('"z": 2', '"z": 9')      # an arm with different geometry
+    link.read_joints = lambda: link.joints
+    assert not check.check_arm(link, None)
+    link.close()
+    assert {c["T"] for c in pty_arm.arm.commands} == {105}
+
+
+@pytest.mark.parametrize("second, passes", [("fist.jpg", True), ("open_hand.jpg", False)])
+def test_camera_check(screen, monkeypatch, second, passes):
+    monkeypatch.setattr(check, "open_camera", lambda source: FakeCamera(["open_hand.jpg", second], seconds=4.5))
+    args = argparse.Namespace(camera="0")
+    assert check.check_camera(args) == passes
