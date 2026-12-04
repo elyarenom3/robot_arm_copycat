@@ -19,15 +19,17 @@ FIST = 1.25                 # at or below this the gripper is fully closed
 OPEN = 1.50                 # at or above this it is fully open
 FRAME_MARGIN = 0.15         # ignore the outer 15% of the picture, so you needn't reach its edges
 DEPTH_RATIO = 1.5           # your hand looking this many times bigger means full reach
+ROLL_GAIN = 1.5             # how far the jaws turn for each bit you tilt your hand sideways
+ROLL_SLACK = 0.2            # tilting less than this (about 11 degrees) keeps the jaws level
 DEPTH_SLACK = 0.08          # ignore size changes below 8%, so closing your hand doesn't move the arm
 
 # Speed limits. --speed scales all of them except the gripper's.
-SPEED = {"base": 1.0, "r": 180.0, "z": 180.0, "tilt": 0.8, "roll": 1.0, "grip": 4.0}
+SPEED = {"base": 1.0, "r": 180.0, "z": 180.0, "tilt": 0.8, "roll": 1.8, "grip": 4.0}
 JOINT_SPEED = 2.0           # no joint ever goes faster than this, whatever the gripper is doing
 GAIN = 5.0                  # how eagerly the arm chases your hand; lower is smoother but laggier
 HOME_SPEED = 0.5            # fastest joint speed when moving to the home pose
 TILT_LIMIT = 0.8            # how far the W/S keys can tilt the gripper
-ROLL_LIMIT = 1.5            # how far the A/D keys can roll it
+ROLL_LIMIT = 1.5            # how far the jaws can turn either way
 
 # Safety.
 TARGET_TIMEOUT = 0.4        # hold still if there has been no hand in view for this long

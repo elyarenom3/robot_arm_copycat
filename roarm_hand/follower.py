@@ -94,7 +94,7 @@ class Follower(threading.Thread):
         self.message = ""
         self.target = {}
         self.target_time = 0.0
-        self.offsets = {"tilt": 0.0, "roll": 0.0}   # set with the keys
+        self.offsets = {"tilt": 0.0, "roll": 0.0}   # added with the keys
         self.motion = None
         self.after_home = PAUSED
         self.sent = None            # joint angles last sent
@@ -200,7 +200,9 @@ class Follower(threading.Thread):
     def follow_step(self, now, dt):
         with self.lock:
             fresh = now - self.target_time < cfg.TARGET_TIMEOUT
-            target = {**self.target, **self.offsets} if fresh else {}
+            target = {**self.target, "tilt": self.offsets["tilt"]} if fresh else {}
+            if "roll" in target:
+                target["roll"] = clamp(target["roll"] + self.offsets["roll"], -cfg.ROLL_LIMIT, cfg.ROLL_LIMIT)
         if self.gripper_only:
             target = {k: v for k, v in target.items() if k == "grip"}
         joints = self.motion.step(target, dt)

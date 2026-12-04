@@ -31,25 +31,43 @@ def draw_hand(frame, hand):
         cv2.circle(frame, dot, 4, ORANGE, -1, cv2.LINE_AA)
 
 
-def draw_arm(frame, joints, x0, y0, side):
-    """The arm seen from the side and from above, in two squares."""
-    shade(frame, x0, y0, x0 + 2 * side, y0 + side)
+def draw_arm(frame, joints, x0, y0, side, facing_me=False):
+    """The arm in three squares: from the side, from above, and its jaws.
+
+    The last two are drawn the way you see them from where you sit.
+    """
+    shade(frame, x0, y0, x0 + 3 * side, y0 + side)
     mm = side / 620
     path = [(0, -126), (0, 0)] + points(joints)
+
     ox, oy = x0 + int(60 * mm), y0 + int(side * 0.75)
     cv2.line(frame, (x0, oy + int(126 * mm)), (x0 + side, oy + int(126 * mm)), GREY, 1)
     dots = [(ox + int(r * mm), oy - int(z * mm)) for r, z in path]
     for a, b in zip(dots, dots[1:]):
         cv2.line(frame, a, b, GREEN, 3, cv2.LINE_AA)
-    cx, cy = x0 + side + side // 2, y0 + int(side * 0.85)
-    tip = [(cx - int(r * mm * math.sin(joints[0])), cy - int(r * mm * math.cos(joints[0]))) for r, _ in path]
-    cv2.line(frame, (cx, cy), tip[-1], GREEN, 3, cv2.LINE_AA)
-    cv2.circle(frame, (cx, cy), 5, GREY, -1)
-    text(frame, "side", x0 + 6, y0 + 16, GREY, 0.4)
-    text(frame, "above", x0 + side + 6, y0 + 16, GREY, 0.4)
+    for dot in dots[1:-1]:
+        cv2.circle(frame, dot, 4, ORANGE, -1, cv2.LINE_AA)
+
+    # An arm facing you starts at the far side, so its drawing is turned around.
+    way = -1 if facing_me else 1
+    cx, cy = x0 + side + side // 2, y0 + int(side * (0.2 if facing_me else 0.85))
+    reach = path[-1][0] * mm * way
+    tip = (cx - int(reach * math.sin(joints[0])), cy - int(reach * math.cos(joints[0])))
+    cv2.line(frame, (cx, cy), tip, GREEN, 3, cv2.LINE_AA)
+    cv2.circle(frame, (cx, cy), 5, ORANGE, -1, cv2.LINE_AA)
+
+    cx, cy = x0 + 2 * side + side // 2, y0 + int(side * 0.55)
+    gap = side * (0.04 + 0.24 * scale(joints[5], cfg.GRIP_CLOSED, cfg.GRIP_OPEN))
+    cos, sin = math.cos(joints[4] * way), math.sin(joints[4] * way)
+    for x in (-gap, gap):
+        ends = [(int(cx + x * cos - y * sin), int(cy + x * sin + y * cos)) for y in (-side * 0.2, side * 0.2)]
+        cv2.line(frame, *ends, GREEN, 5, cv2.LINE_AA)
+
+    for i, name in enumerate(("side", "above", "jaws")):
+        text(frame, name, x0 + i * side + 6, y0 + 16, GREY, 0.4)
 
 
-def draw(frame, follower, hand, fps, gripper_only=False):
+def draw(frame, follower, hand, fps, gripper_only=False, facing_me=False):
     h, w = frame.shape[:2]
     m = cfg.FRAME_MARGIN
     cv2.rectangle(frame, (int(m * w), int(m * h)), (int((1 - m) * w), int((1 - m) * h)), GREY, 1)
@@ -71,5 +89,5 @@ def draw(frame, follower, hand, fps, gripper_only=False):
         text(frame, "no hand in view, so the arm holds still", 10, 52, ORANGE)
     text(frame, follower.message or f"{fps:.0f} fps", 10, 74, RED if follower.message else GREY, 0.45)
     if follower.link.joints:
-        draw_arm(frame, follower.link.joints, w - 250, h - 26 - 125, 125)
-    text(frame, "SPACE start/pause   H home   W/S tilt   A/D roll   Q quit", 10, h - 9, GREY, 0.45)
+        draw_arm(frame, follower.link.joints, w - 375, h - 26 - 125, 125, facing_me)
+    text(frame, "SPACE start/pause   H home   W/S tilt   A/D turn jaws   Q quit", 10, h - 9, GREY, 0.45)

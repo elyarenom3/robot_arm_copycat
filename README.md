@@ -5,6 +5,7 @@ Steer a Waveshare RoArm-M3 robot arm with your hand, using a webcam. [MediaPipe]
 | Your hand | The arm |
 | --- | --- |
 | opens / closes | the gripper opens / closes |
+| tilts sideways, like turning a steering wheel | the jaws turn the same way |
 | moves left / right | turns left / right |
 | moves up / down | moves up / down |
 | moves towards / away from the camera | reaches out / pulls back |
@@ -79,7 +80,7 @@ Click the video window, hold up your hand, and press SPACE. Nothing moves until 
 | SPACE | start or pause |
 | H | go back to the start pose, then pause (the gripper keeps hold of anything in it) |
 | W / S | tilt the gripper up / down |
-| A / D | roll the gripper |
+| A / D | turn the jaws a bit further, on top of your hand |
 | Q or Esc | quit; the arm holds its position |
 
 | Option | Does |

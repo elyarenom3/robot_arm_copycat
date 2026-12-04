@@ -61,7 +61,8 @@ def test_never_jumps_and_never_leaves_the_safe_area(follower):
     follower.ask(FOLLOWING)
     for _ in range(300):
         target = {"base": rng.uniform(-cfg.BASE, cfg.BASE), "r": rng.uniform(*cfg.REACH),
-                  "z": rng.uniform(*cfg.HEIGHT), "grip": rng.uniform(cfg.GRIP_OPEN, cfg.GRIP_CLOSED)}
+                  "z": rng.uniform(*cfg.HEIGHT), "grip": rng.uniform(cfg.GRIP_OPEN, cfg.GRIP_CLOSED),
+                  "roll": rng.uniform(-cfg.ROLL_LIMIT, cfg.ROLL_LIMIT)}
         follower.nudge("tilt", rng.uniform(-0.3, 0.3), cfg.TILT_LIMIT)
         if rng.random() < 0.1:
             follower.ask(rng.choice([FOLLOWING, HOMING]))
@@ -183,3 +184,14 @@ def test_unfolds_before_following(follower):
     run(follower, 15, GOAL)
     assert follower.state == FOLLOWING
     assert arm_pose(follower)["base"] == pytest.approx(GOAL["base"], abs=0.02)
+
+
+def test_jaws_turn_with_the_hand_plus_the_keys(follower):
+    follower.ask(FOLLOWING)
+    run(follower, 3, {**GOAL, "roll": 0.6})
+    assert arm_pose(follower)["roll"] == pytest.approx(0.6, abs=0.01)
+    follower.nudge("roll", 0.2, cfg.ROLL_LIMIT)
+    run(follower, 3, {**GOAL, "roll": 0.6})
+    assert arm_pose(follower)["roll"] == pytest.approx(0.8, abs=0.01)
+    run(follower, 3, {**GOAL, "roll": cfg.ROLL_LIMIT})
+    assert arm_pose(follower)["roll"] == pytest.approx(cfg.ROLL_LIMIT, abs=0.01)

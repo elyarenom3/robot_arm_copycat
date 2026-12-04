@@ -114,7 +114,7 @@ def check_gripper(link, args):
 
 def check_move(link, args):
     print("The arm will go to its start pose if it's far from it, then make small slow moves\n"
-          "left, right, up, down, forward and back. Clear about 50 cm around it and keep a hand\n"
+          "left, right, up, down, forward and back, and turn the jaws. Clear about 50 cm around it and keep a hand\n"
           "on its power switch. Ctrl+C stops it.")
     confirm("Ready?")
     follower = Follower(link, speed=0.4)
@@ -125,9 +125,10 @@ def check_move(link, args):
         deadline = time.monotonic() + 20
         while follower.state != FOLLOWING and not follower.message and time.monotonic() < deadline:
             time.sleep(0.05)
-        centre = {"base": 0.0, "r": sum(cfg.REACH) / 2, "z": 200.0}
+        centre = {"base": 0.0, "r": sum(cfg.REACH) / 2, "z": 200.0, "roll": 0.0}
         moves = [("start", {}), ("left", {"base": 0.25}), ("right", {"base": -0.25}), ("up", {"z": 240.0}),
                  ("down", {"z": 130.0}), ("forward", {"r": centre["r"] + 50}), ("back", {"r": centre["r"] - 50}),
+                 ("jaws turn clockwise, seen from behind the arm", {"roll": 0.8}),
                  ("start", {})]
         for name, change in moves:
             goal = {**centre, **change}
@@ -140,6 +141,7 @@ def check_move(link, args):
             pose = pose_of(link.read_joints())
             near = abs(pose["base"] - goal["base"]) < 0.08 and math.hypot(pose["r"] - goal["r"],
                                                                          pose["z"] - goal["z"]) < 20
+            near &= abs(pose["roll"] - goal["roll"]) < 0.1
             ok &= result(near, name)
     finally:
         follower.ask(PAUSED)

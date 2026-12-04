@@ -53,7 +53,7 @@ def run(link, cap, args):
                 follower.set_target(mapper.target(hand))
             fps = 0.9 * fps + 0.1 / max(now - last, 1e-3)
             last = now
-            draw(frame, follower, hand, fps, args.gripper_only)
+            draw(frame, follower, hand, fps, args.gripper_only, args.facing_me)
             cv2.imshow(WINDOW, frame)
 
             key = cv2.waitKey(1) & 0xFF

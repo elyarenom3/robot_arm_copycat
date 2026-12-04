@@ -54,8 +54,8 @@ def test_moving_the_hand_in_the_picture():
     assert big.size / small.size == pytest.approx(1.5, abs=0.15)
 
 
-def hand(x=0.5, y=0.5, size=0.3, openness=1.0):
-    return Hand([], x, y, size, openness)
+def hand(x=0.5, y=0.5, size=0.3, openness=1.0, lean=0.0):
+    return Hand([], x, y, size, openness, lean)
 
 
 def test_directions():
@@ -83,3 +83,24 @@ def test_gripper_follows_gradually():
     grips = [Mapper().target(hand(openness=o))["grip"] for o in (1.0, 1.3, 1.37, 1.44, 1.7)]
     assert grips == sorted(grips, reverse=True)
     assert len(set(grips)) == 5
+
+
+@pytest.mark.parametrize("name, grip", [("fist.jpg", cfg.GRIP_CLOSED), ("open_hand.jpg", cfg.GRIP_OPEN)])
+def test_tilting_the_hand_turns_the_jaws(name, grip):
+    """Also checks that tilting doesn't open or close the gripper by accident."""
+    picture = camera_picture(name, height=260)
+    upright = see(picture).lean
+    for degrees in (-50, -25, 25, 50):      # + is clockwise on screen, towards your right
+        turn = cv2.getRotationMatrix2D((320, 240), -degrees, 1)
+        hand = see(cv2.warpAffine(picture, turn, (640, 480), borderValue=(235, 235, 235)))
+        assert np.degrees(hand.lean - upright) == pytest.approx(degrees, abs=6)
+        assert Mapper().target(hand)["grip"] == pytest.approx(grip)
+
+
+def test_jaw_directions():
+    assert Mapper().target(hand(lean=0.7))["roll"] == pytest.approx(0.75)
+    assert Mapper().target(hand(lean=-0.7))["roll"] == pytest.approx(-0.75)
+    assert Mapper(facing_me=True).target(hand(lean=0.7))["roll"] == pytest.approx(-0.75)
+    assert Mapper().target(hand(lean=0.15))["roll"] == 0        # small tilts keep the jaws level
+    assert Mapper().target(hand(lean=1.9))["roll"] == cfg.ROLL_LIMIT
+    assert "roll" not in Mapper().target(hand(lean=3.0))        # upside down

@@ -38,6 +38,7 @@ class Hand:
     y: float
     size: float         # palm size compared with the picture height; bigger is closer
     openness: float     # about 0.7-1.05 for a fist, 1.5-1.8 for an open hand
+    lean: float = 0.0   # sideways tilt in the picture: 0 is upright, + is towards your right
 
 
 def measure(landmarks, world, aspect):
@@ -56,6 +57,7 @@ def measure(landmarks, world, aspect):
         # Palm length or width, whichever looks bigger, so tilting your hand matters less.
         size=max(flat(0, 9), flat(5, 17) / 0.75),
         openness=sum(solid(0, tip) for tip in FINGERTIPS) / len(FINGERTIPS) / max(solid(0, 9), 1e-6),
+        lean=math.atan2((landmarks[9].x - landmarks[0].x) * aspect, landmarks[0].y - landmarks[9].y),
     )
 
 
@@ -119,9 +121,14 @@ class Mapper:
         # Your right is the arm's right when it faces the same way as you.
         turn = mix(-cfg.BASE, cfg.BASE, u)
         limit = math.log(cfg.DEPTH_RATIO)
-        return {
+        target = {
             "base": turn if self.facing_me else -turn,
             "r": mix(*cfg.REACH, scale(self.depth, -limit, limit)),
             "z": mix(*cfg.HEIGHT, 1 - v),
             "grip": mix(cfg.GRIP_CLOSED, cfg.GRIP_OPEN, scale(hand.openness, cfg.FIST, cfg.OPEN)),
         }
+        if abs(hand.lean) < 2:      # with the hand upside down, leave the jaws as they are
+            roll = math.copysign(max(0.0, abs(hand.lean) - cfg.ROLL_SLACK) * cfg.ROLL_GAIN, hand.lean)
+            roll = min(cfg.ROLL_LIMIT, max(-cfg.ROLL_LIMIT, roll))
+            target["roll"] = -roll if self.facing_me else roll
+        return target
