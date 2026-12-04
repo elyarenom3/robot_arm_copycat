@@ -1,0 +1,126 @@
+# Hand follow
+
+Steer a Waveshare RoArm-M3 robot arm with your hand, using a webcam. [MediaPipe](https://ai.google.dev/edge/mediapipe/solutions/vision/hand_landmarker) finds your hand in the picture.
+
+| Your hand | The arm |
+| --- | --- |
+| opens / closes | the gripper opens / closes |
+| moves left / right | turns left / right |
+| moves up / down | moves up / down |
+| moves towards / away from the camera | reaches out / pulls back |
+| leaves the picture | holds still |
+
+## Set up
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+```
+
+On a Mac with an Apple chip, use an Apple-chip Python. MediaPipe has no version for Intel ones. The 8 MB hand-tracking model downloads itself the first time.
+
+Run `source .venv/bin/activate` again in each new terminal.
+
+## Before the first run
+
+Do these in order, and only go on when one passes.
+
+1. **Tests.** They use a pretend arm and photos of hands, and take about 90 seconds.
+
+   ```bash
+   pytest
+   ```
+
+2. **Webcam.** Checks that your own hand is seen opening and closing. No arm needed.
+
+   ```bash
+   python check.py camera
+   ```
+
+3. **Practice with a pretend arm.** It's drawn in the corner of the video, so you can check it goes the way you expect.
+
+   ```bash
+   python hand_follow.py --dry-run
+   ```
+
+4. **Connect the arm.** Turn on its 12 V power, which makes it move to its start pose, then plug in the USB cable. This check only reads its position.
+
+   ```bash
+   python check.py arm
+   ```
+
+5. **Gripper.** Opens and closes the gripper twice. Nothing else moves.
+
+   ```bash
+   python check.py gripper
+   ```
+
+6. **Small moves.** The whole arm makes slow moves of up to 7 cm or so. Clear the space around it and keep a hand on its power switch.
+
+   ```bash
+   python check.py move
+   ```
+
+## Run it
+
+Start with only the gripper following your hand, then the whole arm slowly, then at normal speed:
+
+```bash
+python hand_follow.py --gripper-only
+python hand_follow.py --speed 0.4
+python hand_follow.py
+```
+
+Click the video window, hold up your hand, and press SPACE. Nothing moves until you do. Where your hand is when you press SPACE counts as the middle of the arm's reach.
+
+| Key | Does |
+| --- | --- |
+| SPACE | start or pause |
+| H | go back to the start pose, then pause (the gripper keeps hold of anything in it) |
+| W / S | tilt the gripper up / down |
+| A / D | roll the gripper |
+| Q or Esc | quit; the arm holds its position |
+
+| Option | Does |
+| --- | --- |
+| `--facing-me` | use this if the arm faces you; normally it should face the same way you do |
+| `--no-depth` | don't reach in and out with hand distance, which is easier at first |
+| `--speed 0.4` | slower (0.1 to 1.5) |
+| `--camera 1` | another camera; on a Mac, camera 0 is sometimes a nearby iPhone |
+| `--serial PORT` | choose the USB port if it isn't found automatically |
+| `--ip 192.168.4.1` | use the arm's WiFi instead of USB |
+
+## Safety
+
+- The arm only goes where it can reach, at limited speed, and stays at least 5 cm above the surface it stands on. To pick up flatter things, lower `HEIGHT` in `roarm_hand/config.py`.
+- It doesn't know about objects, walls or people. Keep half a metre clear around it, and keep your face and other hand away.
+- If something blocks it, it pauses by itself after about half a second.
+- To stop it at once, press SPACE or turn off its power. Without power the arm drops, so support it.
+
+## If something's wrong
+
+| Problem | Try |
+| --- | --- |
+| "Couldn't open the camera" | System Settings > Privacy & Security > Camera, allow your terminal or VS Code, then restart it |
+| "The arm didn't answer over USB" | turn on the 12 V power, then try the arm's other USB-C port; only one controls it |
+| "Couldn't open /dev/..." | close other programs using the arm |
+| The gripper doesn't fully open or close | run `python check.py camera` and use the numbers it suggests |
+| The arm moves the opposite way to you | add `--facing-me`, or take it off |
+| Lines starting with `I0000`, `W0000`, `E0000` or `INFO` | nothing, MediaPipe prints these when it starts |
+
+## How it works
+
+| File | Does |
+| --- | --- |
+| `hand_follow.py` | the main program |
+| `check.py` | the step-by-step checks above |
+| `roarm_hand/config.py` | settings: workspace, speeds, gripper and hand thresholds |
+| `roarm_hand/hand.py` | finds your hand and turns it into a target for the arm |
+| `roarm_hand/follower.py` | moves the arm smoothly towards the target |
+| `roarm_hand/kinematics.py` | works out the joint angles for a gripper position |
+| `roarm_hand/link.py` | talks to the arm over USB or WiFi |
+| `roarm_hand/sim.py` | the pretend arm |
+| `roarm_hand/display.py` | draws on the video |
+
+The joint angles are worked out here, not on the arm, because the arm's own coordinate commands don't check that a point is reachable. The hand photos in `tests/data` come from MediaPipe's public test images.
