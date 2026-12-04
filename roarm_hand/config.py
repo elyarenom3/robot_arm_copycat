@@ -14,8 +14,8 @@ TILT = (0.6, 0.0)           # how far the gripper points down at the lowest and 
 GRIP_CLOSED = 3.14
 GRIP_OPEN = 1.30
 
-# Reading your hand. "Openness" is about 0.7-0.95 for a fist and 1.5-1.8 for an open hand.
-FIST = 1.15                 # at or below this the gripper is fully closed
+# Reading your hand. "Openness" is about 0.7-1.05 for a fist and 1.5-1.8 for an open hand.
+FIST = 1.25                 # at or below this the gripper is fully closed
 OPEN = 1.50                 # at or above this it is fully open
 FRAME_MARGIN = 0.15         # ignore the outer 15% of the picture, so you needn't reach its edges
 DEPTH_RATIO = 1.5           # your hand looking this many times bigger means full reach

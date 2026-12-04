@@ -37,7 +37,7 @@ class Hand:
     x: float            # palm centre
     y: float
     size: float         # palm size compared with the picture height; bigger is closer
-    openness: float     # about 0.7-0.95 for a fist, 1.5-1.8 for an open hand
+    openness: float     # about 0.7-1.05 for a fist, 1.5-1.8 for an open hand
 
 
 def measure(landmarks, world, aspect):

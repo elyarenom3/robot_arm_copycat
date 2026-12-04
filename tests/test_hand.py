@@ -80,6 +80,6 @@ def test_reach():
 
 
 def test_gripper_follows_gradually():
-    grips = [Mapper().target(hand(openness=o))["grip"] for o in (0.8, 1.2, 1.3, 1.4, 1.7)]
+    grips = [Mapper().target(hand(openness=o))["grip"] for o in (1.0, 1.3, 1.37, 1.44, 1.7)]
     assert grips == sorted(grips, reverse=True)
     assert len(set(grips)) == 5
