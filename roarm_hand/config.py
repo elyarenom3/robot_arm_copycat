@@ -1,13 +1,13 @@
 """Settings. Distances are in mm, angles in radians, times in seconds.
 
 Heights are measured from the arm's shoulder joint, which sits about 126 mm above the table,
-so a height of -70 is roughly 56 mm above the table.
+so a height of -45 is roughly 80 mm above the table. The arm also sags 2 cm or so below where it's sent.
 """
 
 # Where the gripper may go. tests/test_kinematics.py checks that the arm can reach all of it.
 BASE = 0.9                  # how far the arm turns left or right of straight ahead
 REACH = (265.0, 425.0)      # closest and furthest the gripper goes from the base
-HEIGHT = (-70.0, 260.0)     # lowest and highest
+HEIGHT = (-45.0, 260.0)     # lowest and highest
 TILT = (0.6, 0.0)           # how far the gripper points down at the lowest and highest point
 
 # Gripper. The firmware accepts 1.08 (widest) to 3.14 (closed).

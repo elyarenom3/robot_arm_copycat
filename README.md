@@ -27,7 +27,7 @@ Run `source .venv/bin/activate` again in each new terminal.
 
 Do these in order, and only go on when one passes.
 
-1. **Tests.** They use a pretend arm and photos of hands, and take about 90 seconds.
+1. **Tests.** They use a pretend arm and photos of hands, and take about 3 minutes.
 
    ```bash
    pytest

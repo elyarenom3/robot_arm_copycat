@@ -92,10 +92,15 @@ def test_checks_move_nothing_without_permission(pty_arm, monkeypatch):
     assert {c["T"] for c in pty_arm.arm.commands} <= {105}
 
 
-def test_move_check(pty_arm, monkeypatch):
+@pytest.mark.parametrize("stuck, passes", [(set(), True), ({0}, False), ({2}, False), ({4}, False)],
+                         ids=["working", "base stuck", "elbow stuck", "roll stuck"])
+def test_move_check(pty_arm, monkeypatch, stuck, passes):
     monkeypatch.setattr("builtins.input", lambda q: "y")
+    monkeypatch.setattr(check, "MOVE_TIME", 2.6)
+    pty_arm.arm.sag = [-0.043, 0.011, 0.052, 0.002, 0.015, 0.0]     # measured on a real arm
+    pty_arm.arm.stuck = stuck
     link = SerialLink(pty_arm.port)
-    assert check.check_move(link, None)
+    assert check.check_move(link, None) == passes
     link.close()
 
 

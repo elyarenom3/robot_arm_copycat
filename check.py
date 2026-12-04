@@ -24,6 +24,7 @@ from roarm_hand.kinematics import pose_of
 from roarm_hand.link import ArmError, HttpLink, SerialLink, grip_cmd
 
 WINDOW = "Hand check"
+MOVE_TIME = 4.0     # seconds for each move in check_move
 
 
 def result(ok, words):
@@ -133,16 +134,18 @@ def check_move(link, args):
         for name, change in moves:
             goal = {**centre, **change}
             began = time.monotonic()
-            while time.monotonic() - began < 4 and follower.state == FOLLOWING:
+            while time.monotonic() - began < MOVE_TIME and follower.state == FOLLOWING:
                 follower.set_target(goal)
                 time.sleep(0.05)
             if follower.state != FOLLOWING:
                 return result(False, follower.message or "the arm didn't start")
             pose = pose_of(link.read_joints())
-            near = abs(pose["base"] - goal["base"]) < 0.08 and math.hypot(pose["r"] - goal["r"],
-                                                                         pose["z"] - goal["z"]) < 20
-            near &= abs(pose["roll"] - goal["roll"]) < 0.1
-            ok &= result(near, name)
+            # The arm sags 2 cm or so, but every move is bigger than these limits.
+            off = math.hypot(pose["r"] - goal["r"], pose["z"] - goal["z"])
+            turned, rolled = abs(pose["base"] - goal["base"]), abs(pose["roll"] - goal["roll"])
+            ok &= result(off < 35 and turned < 0.12 and rolled < 0.15,
+                         f"{name}: {off:.0f} mm, {math.degrees(turned):.0f}° turn and "
+                         f"{math.degrees(rolled):.0f}° jaw rotation from the target")
     finally:
         follower.ask(PAUSED)
         follower.stop()

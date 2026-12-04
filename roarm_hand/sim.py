@@ -19,6 +19,7 @@ class FakeArm:
         self.joints = list(joints)
         self.goal = list(joints)
         self.motors_on = True
+        self.sag = [0.0] * 6    # how far each joint stops from where it's sent
         self.stuck = set()      # joint numbers that refuse to move
         self.commands = []
         self.time = time.monotonic()
@@ -45,7 +46,7 @@ class FakeArm:
         self.time = now
         for i, goal in enumerate(self.goal):
             if i not in self.stuck:
-                self.joints[i] += min(step, max(-step, goal - self.joints[i]))
+                self.joints[i] += min(step, max(-step, goal + self.sag[i] - self.joints[i]))
 
 
 class SimLink(Link):
