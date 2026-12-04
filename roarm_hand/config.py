@@ -1,0 +1,35 @@
+"""Settings. Distances are in mm, angles in radians, times in seconds.
+
+Heights are measured from the arm's shoulder joint, which sits about 126 mm above the table,
+so a height of -70 is roughly 56 mm above the table.
+"""
+
+# Where the gripper may go. tests/test_kinematics.py checks that the arm can reach all of it.
+BASE = 0.9                  # how far the arm turns left or right of straight ahead
+REACH = (265.0, 425.0)      # closest and furthest the gripper goes from the base
+HEIGHT = (-70.0, 260.0)     # lowest and highest
+TILT = (0.6, 0.0)           # how far the gripper points down at the lowest and highest point
+
+# Gripper. The firmware accepts 1.08 (widest) to 3.14 (closed).
+GRIP_CLOSED = 3.14
+GRIP_OPEN = 1.30
+
+# Reading your hand. "Openness" is about 0.7-0.95 for a fist and 1.5-1.8 for an open hand.
+FIST = 1.15                 # at or below this the gripper is fully closed
+OPEN = 1.50                 # at or above this it is fully open
+FRAME_MARGIN = 0.15         # ignore the outer 15% of the picture, so you needn't reach its edges
+DEPTH_RATIO = 1.5           # your hand looking this many times bigger means full reach
+DEPTH_SLACK = 0.08          # ignore size changes below 8%, so closing your hand doesn't move the arm
+
+# Speed limits. --speed scales all of them except the gripper's.
+SPEED = {"base": 1.0, "r": 180.0, "z": 180.0, "tilt": 0.8, "roll": 1.0, "grip": 4.0}
+JOINT_SPEED = 2.0           # no joint ever goes faster than this, whatever the gripper is doing
+GAIN = 5.0                  # how eagerly the arm chases your hand; lower is smoother but laggier
+HOME_SPEED = 0.5            # fastest joint speed when moving to the home pose
+TILT_LIMIT = 0.8            # how far the W/S keys can tilt the gripper
+ROLL_LIMIT = 1.5            # how far the A/D keys can roll it
+
+# Safety.
+TARGET_TIMEOUT = 0.4        # hold still if there has been no hand in view for this long
+BLOCKED_ERROR = 0.5         # pause if a joint is this far from where it was sent...
+BLOCKED_TIME = 0.5          # ...for this long
