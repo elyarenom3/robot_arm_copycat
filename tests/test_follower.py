@@ -195,3 +195,14 @@ def test_jaws_turn_with_the_hand_plus_the_keys(follower):
     assert arm_pose(follower)["roll"] == pytest.approx(0.8, abs=0.01)
     run(follower, 3, {**GOAL, "roll": cfg.ROLL_LIMIT})
     assert arm_pose(follower)["roll"] == pytest.approx(cfg.ROLL_LIMIT, abs=0.01)
+
+
+@pytest.mark.parametrize("gripper_only", [False, True])
+def test_pauses_if_the_motors_lose_power(follower, gripper_only):
+    follower.gripper_only = gripper_only
+    follower.ask(FOLLOWING)
+    run(follower, 1, GOAL)
+    assert follower.state == FOLLOWING
+    follower.link.received("Low operating voltage detected. The servo cannot operate properly.")
+    run(follower, 0.1, GOAL)
+    assert follower.state == PAUSED and "12 V" in follower.message

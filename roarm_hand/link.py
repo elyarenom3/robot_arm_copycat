@@ -14,6 +14,20 @@ import urllib.request
 JOINT_KEYS = ("b", "s", "e", "t", "r", "g")
 
 
+RESTART = ("Unplug the USB cable, switch the 12 V power off and on again, wait for the arm to stop moving, "
+           "then plug USB back in.")
+NO_POWER = "The arm's motors have no 12 V power. Check the plug and the switch. " + RESTART
+MOTORS_OFF = "The arm's motors are switched off, which happens if it starts on USB power alone. " + RESTART
+
+# The arm repeats these about once a second while something is wrong. Without motor power it still
+# answers, but with the last positions it knew.
+WARNINGS = {
+    "Low operating voltage": NO_POWER,
+    "voltage is too high": "The arm's power supply voltage is too high. Use the 12 V supply it came with.",
+    "overcurrent": "One of the arm's motors is straining, so it's paused. Check that nothing is blocking it.",
+}
+
+
 class ArmError(Exception):
     pass
 
@@ -47,11 +61,20 @@ class Link:
         self.joints = None
         self.joints_time = 0.0
         self.report = ""
+        self.warning, self.warning_time = "", 0.0
 
     def received(self, text):
+        for sign, meaning in WARNINGS.items():
+            if sign in text:
+                self.warning, self.warning_time = meaning, time.monotonic()
         joints = parse_joints(text)
         if joints:
             self.joints, self.joints_time, self.report = joints, time.monotonic(), text
+
+    def check(self):
+        """Raise an error if the arm has complained in the last two seconds."""
+        if self.warning and time.monotonic() - self.warning_time < 2:
+            raise ArmError(self.warning)
 
     def poll(self):
         """Ask the arm for its joint angles; the answer lands in self.joints."""
@@ -65,8 +88,10 @@ class Link:
             while time.monotonic() - asked < 0.3:
                 if self.joints_time > start:
                     if abs(self.joints[1]) > 2:     # unpowered motors read as an impossible shoulder angle
-                        raise ArmError("The arm's motors have no power. Unplug the USB cable, turn on the "
-                                       "12 V power, wait for the arm to stop moving, then plug USB back in.")
+                        raise ArmError(NO_POWER)
+                    self.check()
+                    if json.loads(self.report).get("torswitchS") == 0:      # not all firmware reports this
+                        raise ArmError(MOTORS_OFF)
                     return self.joints
                 time.sleep(0.005)
         raise ArmError(self.no_reply)
@@ -107,6 +132,13 @@ class SerialLink(Link):
         self.open = True
         self.reader = threading.Thread(target=self._read, daemon=True)
         self.reader.start()
+        self.opened = time.monotonic()
+
+    def read_joints(self, timeout=3.0):
+        # Listen long enough to hear any warnings before trusting the first answer.
+        while time.monotonic() - self.opened < 2:
+            time.sleep(0.02)
+        return super().read_joints(timeout)
 
     def _read(self):
         line = b""

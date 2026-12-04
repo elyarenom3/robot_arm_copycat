@@ -18,6 +18,7 @@ class FakeArm:
     def __init__(self, joints=HOME):
         self.joints = list(joints)
         self.goal = list(joints)
+        self.motors_on = True
         self.stuck = set()      # joint numbers that refuse to move
         self.commands = []
         self.time = time.monotonic()
@@ -34,6 +35,7 @@ class FakeArm:
             pose = pose_of(self.joints)
             return json.dumps({"T": 1051, "x": pose["r"] * math.cos(pose["base"]),
                                "y": pose["r"] * math.sin(pose["base"]), "z": pose["z"],
+                               "torswitchS": int(self.motors_on),
                                **dict(zip(JOINT_KEYS, self.joints))})
         return None
 

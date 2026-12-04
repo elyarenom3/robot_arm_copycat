@@ -45,7 +45,7 @@ Do these in order, and only go on when one passes.
    python hand_follow.py --dry-run
    ```
 
-4. **Connect the arm.** Unplug its USB cable, turn on its 12 V power (it moves to its start pose by itself), then plug USB back in. This check only reads its position.
+4. **Connect the arm.** Unplug its USB cable, switch its 12 V power off and on again, and wait for it to finish moving to its start pose. Then plug USB back in. The order matters: an arm that starts on USB power alone leaves its motors off. This check only reads its position.
 
    ```bash
    python check.py arm
@@ -105,6 +105,7 @@ Click the video window, hold up your hand, and press SPACE. Nothing moves until 
 | --- | --- |
 | "Couldn't open the camera" | System Settings > Privacy & Security > Camera, allow your terminal or VS Code, then restart it |
 | "The arm didn't answer over USB" | turn on the 12 V power, then try the arm's other USB-C port; only one controls it |
+| "The arm's motors have no 12 V power" or "are switched off" | check the 12 V plug and switch, then restart the arm as in step 4 above |
 | "Couldn't open /dev/..." | close other programs using the arm |
 | The gripper doesn't fully open or close | run `python check.py camera` and use the numbers it suggests |
 | The arm moves the opposite way to you | add `--facing-me`, or take it off |

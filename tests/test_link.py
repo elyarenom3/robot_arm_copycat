@@ -42,9 +42,30 @@ def test_usb_explains_a_silent_arm(pty_arm):
 
 
 def test_usb_notices_motors_without_power(pty_arm):
-    pty_arm.arm.joints = [3.14, -3.14, -1.57, -3.14, 3.14, 0.0]     # what the firmware reports then
+    pty_arm.arm.joints = [3.14, -3.14, -1.57, -3.14, 3.14, 0.0]     # what some firmware reports then
+    pty_arm.arm.goal = list(pty_arm.arm.joints)
     link = SerialLink(pty_arm.port)
-    with pytest.raises(ArmError, match="no power"):
+    with pytest.raises(ArmError, match="no 12 V power"):
+        link.read_joints()
+    link.close()
+
+
+def test_usb_hears_the_low_voltage_warning(pty_arm):
+    """Without power the arm still answers, with its last known positions, so those can't be trusted."""
+    pty_arm.powered = False
+    link = SerialLink(pty_arm.port)
+    with pytest.raises(ArmError, match="no 12 V power"):
+        link.read_joints()
+    pty_arm.powered = True
+    threading.Event().wait(2.1)
+    assert link.read_joints() == pytest.approx(HOME)
+    link.close()
+
+
+def test_usb_notices_motors_switched_off(pty_arm):
+    pty_arm.arm.motors_on = False
+    link = SerialLink(pty_arm.port)
+    with pytest.raises(ArmError, match="switched off"):
         link.read_joints()
     link.close()
 

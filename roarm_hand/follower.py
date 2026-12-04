@@ -222,6 +222,7 @@ class Follower(threading.Thread):
         if now >= self.next_poll:
             self.next_poll = now + 0.2
             self.link.poll()
+        self.link.check()
         if self.gripper_only or not self.sent:
             return
         if now - self.link.joints_time > 2:
