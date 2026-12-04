@@ -44,7 +44,7 @@ Do these in order, and only go on when one passes.
    python hand_follow.py --dry-run
    ```
 
-4. **Connect the arm.** Turn on its 12 V power, which makes it move to its start pose, then plug in the USB cable. This check only reads its position.
+4. **Connect the arm.** Unplug its USB cable, turn on its 12 V power (it moves to its start pose by itself), then plug USB back in. This check only reads its position.
 
    ```bash
    python check.py arm
@@ -56,7 +56,7 @@ Do these in order, and only go on when one passes.
    python check.py gripper
    ```
 
-6. **Small moves.** The whole arm makes slow moves of up to 7 cm or so. Clear the space around it and keep a hand on its power switch.
+6. **Small moves.** The whole arm makes slow moves, up to about 17 cm across. Clear the space around it and keep a hand on its power switch.
 
    ```bash
    python check.py move
@@ -93,10 +93,10 @@ Click the video window, hold up your hand, and press SPACE. Nothing moves until 
 
 ## Safety
 
-- The arm only goes where it can reach, at limited speed, and stays at least 5 cm above the surface it stands on. To pick up flatter things, lower `HEIGHT` in `roarm_hand/config.py`.
+- The arm only goes where it can reach, at limited speed, and the gripper stays about 5 cm above the surface the arm stands on. To pick up flatter things, lower `HEIGHT` in `roarm_hand/config.py`.
 - It doesn't know about objects, walls or people. Keep half a metre clear around it, and keep your face and other hand away.
-- If something blocks it, it pauses by itself after about half a second.
-- To stop it at once, press SPACE or turn off its power. Without power the arm drops, so support it.
+- If something blocks it, it pauses itself, but it can push hard for a moment first.
+- To stop it, press SPACE with the video window in front, or turn off its power. Without power the arm drops, so support it.
 
 ## If something's wrong
 

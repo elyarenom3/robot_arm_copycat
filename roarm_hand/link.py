@@ -64,6 +64,9 @@ class Link:
             asked = time.monotonic()
             while time.monotonic() - asked < 0.3:
                 if self.joints_time > start:
+                    if abs(self.joints[1]) > 2:     # unpowered motors read as an impossible shoulder angle
+                        raise ArmError("The arm's motors have no power. Unplug the USB cable, turn on the "
+                                       "12 V power, wait for the arm to stop moving, then plug USB back in.")
                     return self.joints
                 time.sleep(0.005)
         raise ArmError(self.no_reply)

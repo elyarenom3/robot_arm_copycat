@@ -41,6 +41,14 @@ def test_usb_explains_a_silent_arm(pty_arm):
     link.close()
 
 
+def test_usb_notices_motors_without_power(pty_arm):
+    pty_arm.arm.joints = [3.14, -3.14, -1.57, -3.14, 3.14, 0.0]     # what the firmware reports then
+    link = SerialLink(pty_arm.port)
+    with pytest.raises(ArmError, match="no power"):
+        link.read_joints()
+    link.close()
+
+
 def test_usb_explains_a_missing_port():
     with pytest.raises(ArmError, match="Couldn't open"):
         SerialLink("/dev/does-not-exist")
