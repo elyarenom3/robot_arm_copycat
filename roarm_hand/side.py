@@ -16,14 +16,15 @@ class SideCamera(threading.Thread):
         self.cap = cap
         self.start_time = start
         self.lock = threading.Lock()
-        self.hand, self.seen = None, 0.0
+        self.hands, self.seen = [], 0.0
         self.frame = None
+        self.fps = 0.0
         self.error = ""
         self.running = True
 
     def run(self):
-        tracker = HandTracker()
-        missed = 0
+        tracker = HandTracker(hands=2)     # your other hand may be in view too
+        missed, last = 0, time.monotonic()
         try:
             while self.running:
                 ok, frame = self.cap.read()
@@ -36,18 +37,20 @@ class SideCamera(threading.Thread):
                     continue
                 missed = 0
                 now = time.monotonic()
-                hand = tracker.find(frame, now - self.start_time)
+                self.fps = 0.9 * self.fps + 0.1 / max(now - last, 1e-3)
+                last = now
+                hands = tracker.find_all(frame, now - self.start_time)
                 with self.lock:
                     self.frame = frame
-                    if hand:
-                        self.hand, self.seen = hand, now
+                    if hands:
+                        self.hands, self.seen = hands, now
         finally:
             tracker.close()
 
     def latest(self, now):
-        """The hand if the camera saw it a moment ago (else None), and its latest picture."""
+        """The hands the camera saw a moment ago (none if it hasn't seen any lately), and its latest picture."""
         with self.lock:
-            return (self.hand if now - self.seen < FRESH else None), self.frame
+            return (self.hands if now - self.seen < FRESH else []), self.frame
 
     def stop(self):
         self.running = False

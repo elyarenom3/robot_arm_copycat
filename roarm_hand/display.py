@@ -22,13 +22,13 @@ def shade(frame, x0, y0, x1, y1):
     frame[y0:y1, x0:x1] = (frame[y0:y1, x0:x1] * 0.4).astype(frame.dtype)
 
 
-def draw_hand(frame, hand):
+def draw_hand(frame, hand, dim=False):
     h, w = frame.shape[:2]
     dots = [(int(x * w), int(y * h)) for x, y in hand.points]
     for a, b in BONES:
-        cv2.line(frame, dots[a], dots[b], WHITE, 2, cv2.LINE_AA)
+        cv2.line(frame, dots[a], dots[b], GREY if dim else WHITE, 2, cv2.LINE_AA)
     for dot in dots:
-        cv2.circle(frame, dot, 4, ORANGE, -1, cv2.LINE_AA)
+        cv2.circle(frame, dot, 4, GREY if dim else ORANGE, -1, cv2.LINE_AA)
 
 
 def draw_arm(frame, joints, x0, y0, side, facing_me=False):
@@ -67,23 +67,31 @@ def draw_arm(frame, joints, x0, y0, side, facing_me=False):
         text(frame, name, x0 + i * side + 6, y0 + 16, GREY, 0.4)
 
 
-def draw_side(frame, hand, picture, width=192, top=92):
-    """What the side camera sees, small, in the top right corner."""
+def draw_side(frame, hands, judged, picture, fps, width=192, top=92):
+    """What the side camera sees, small, in the top right corner. judged: for each of its hands, "yours",
+    "not yours" (greyed out) or "" (not known)."""
     h, w = frame.shape[:2]
     if picture is not None:
         picture = picture.copy()
-        if hand:
-            draw_hand(picture, hand)
+        for hand, whose in zip(hands, judged):
+            draw_hand(picture, hand, dim=whose == "not yours")
         small = cv2.resize(picture, (width, round(width * picture.shape[0] / picture.shape[1])))
         frame[top:top + small.shape[0], w - width - 8:w - 8] = small
         top += small.shape[0]
-    words, color = ("side: sees your hand", GREEN) if hand else ("side: no hand, in/out held", ORANGE)
+    if "yours" in judged:
+        words, color = "side: sees your hand", GREEN
+    elif "not yours" in judged:
+        words, color = "side: not your hand", ORANGE
+    else:
+        words, color = ("side: sees a hand", GREEN) if hands else ("side: no hand", ORANGE)
+    words += f", {fps:.0f} fps"
     shade(frame, w - width - 8, top, w - 8, top + 20)
     text(frame, words, w - width - 4, top + 15, color, 0.45)
 
 
-def draw(frame, follower, hand, fps, gripper_only=False, facing_me=False, side=None):
-    """side: (hand, picture) from the side camera, if there is one."""
+def draw(frame, follower, hand, fps, gripper_only=False, facing_me=False, side=None, gain=None):
+    """side: (hands, judged, picture, fps) from the side camera, if there is one; see draw_side. gain: how many
+    times as far as your hand the gripper moves."""
     h, w = frame.shape[:2]
     if hand:
         draw_hand(frame, hand)
@@ -100,7 +108,7 @@ def draw(frame, follower, hand, fps, gripper_only=False, facing_me=False, side=N
         words = "peace sign" if hand.peace else "open" if opened == 1 else "closed" if opened == 0 else f"{100 * opened:.0f}% open"
         away = distance(hand.size, hand.aspect) / 10
         text(frame, f"hand: {words}  ({hand.openness:.2f}; closed below {cfg.FIST}, open above {cfg.OPEN})"
-                    f"   {away:.0f} cm away", 10, 52)
+                    f"   {away:.0f} cm away" + (f", arm moves x{gain:.1f}" if gain else ""), 10, 52)
     else:
         text(frame, "no hand in view, so the arm holds still", 10, 52, ORANGE)
     if follower.light:

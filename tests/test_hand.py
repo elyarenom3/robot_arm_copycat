@@ -1,13 +1,18 @@
 """Runs the real hand-tracking model on photos of a fist and an open hand."""
 
+import math
 import os
+import random
 
 import cv2
 import numpy as np
 import pytest
 
 from roarm_hand import config as cfg
-from roarm_hand.hand import Hand, HandTracker, Mapper, PeaceSwitch
+from roarm_hand.follower import Follower, Motion
+from roarm_hand.hand import SEEN, Hand, HandTracker, Mapper, PeaceSwitch, mm_across
+from roarm_hand.kinematics import HOME
+from roarm_hand.sim import SimLink
 
 DATA = os.path.join(os.path.dirname(__file__), "data")
 
@@ -74,7 +79,7 @@ def test_directions():
 
 def test_moves_as_far_as_the_hand():
     # A palm 20% of the picture's height: the picture is 475 mm high there, and about 50 cm away.
-    m = Mapper()
+    m = Mapper(scale=1)
     middle = place(m)
     assert place(m, x=0.6) - middle == pytest.approx([0, -0.1 * 4 / 3 * 475, 0], abs=0.1)
     assert place(m, y=0.6) - middle == pytest.approx([0, 0, -0.1 * 475], abs=0.1)
@@ -84,8 +89,31 @@ def test_moves_as_far_as_the_hand():
     assert place(half, x=0.6) - place(half) == pytest.approx([0, -0.05 * 4 / 3 * 475, 0], abs=0.1)
 
 
+@pytest.mark.parametrize("away", [0.35, 0.5, 0.8])
+def test_crossing_the_picture_swings_the_arm_from_side_to_side(away):
+    """However far your hand is from the camera when you press SPACE."""
+    size = 0.2 * 0.5 / away         # a palm 20% of the picture's height is 50 cm away
+    m = Mapper()
+    m.target(hand(size=size))
+    left, right = (place(m, x=0.5 + side * SEEN / 2, size=size)[1] for side in (-1, 1))
+    assert left - right == pytest.approx(cfg.SWEEP)
+    assert m.gain == pytest.approx(cfg.SWEEP / (SEEN * 4 / 3 * mm_across(size)))
+    m.reset()                       # SPACE: worked out again, from where your hand is now
+    m.target(hand(size=size * 2))
+    assert m.gain == pytest.approx(min(3, 2 * cfg.SWEEP / (SEEN * 4 / 3 * mm_across(size))))
+
+
+def test_the_arm_turns_as_far_as_it_can_when_your_hand_crosses_the_picture():
+    follower = Follower(SimLink())
+    follower.motion = Motion(HOME, 1.0)
+    m = Mapper()
+    m.target(hand())
+    turned = [follower.place(*place(m, x=0.5 + side * SEEN / 2))["base"] for side in (-1, 1, -1)]
+    assert turned[1:] == pytest.approx([-cfg.BASE, cfg.BASE])
+
+
 def test_without_depth_only_the_first_distance_counts():
-    m = Mapper(use_depth=False)
+    m = Mapper(use_depth=False, scale=1)
     middle = place(m)
     assert place(m, size=0.3)[0] == middle[0]
     assert place(m, x=0.6, size=0.3) - middle == pytest.approx([0, -0.1 * 4 / 3 * 475, 0], abs=0.1)
@@ -93,7 +121,7 @@ def test_without_depth_only_the_first_distance_counts():
 
 def test_opening_and_closing_the_hand_doesnt_move_it_in_or_out():
     """The palm looks a little bigger as a fist, which would otherwise look like reaching out."""
-    m = Mapper()
+    m = Mapper(scale=1)
     t = iter(np.arange(0, 10, 1 / 30))
     for _ in range(15):
         before = place(m, time=next(t))
@@ -107,9 +135,45 @@ def test_opening_and_closing_the_hand_doesnt_move_it_in_or_out():
     assert closer[0] - fist[0] == pytest.approx(0.2 * 497, abs=5)      # still reaches out when you do
 
 
+def closing(m, rng, seconds=1.0, start=0.0, shut=True):
+    """A still hand closing (or opening) as the cameras see it: the middle of the palm drops a tenth of the
+    picture and the palm looks 8% bigger as a fist, with the readings' usual shake and an odd one well out."""
+    out = []
+    for t in np.arange(0, seconds, 1 / 30):
+        f = min(1.0, max(0.0, (t - 0.3) / 0.3))          # closes between 0.3 and 0.6 s
+        f = f if shut else 1 - f
+        size = 0.2 * (1 + 0.08 * f) * (1 + rng.normal(0, 0.02)) * (0.75 if rng.random() < 0.05 else 1)
+        out.append(place(m, y=0.5 + 0.1 * f + rng.normal(0, 0.003), size=size,
+                         openness=1.7 - 0.8 * f + rng.normal(0, 0.05), time=start + t))
+    return np.array(out)
+
+
+def test_closing_a_still_hand_hardly_moves_it():
+    rng = np.random.default_rng(1)
+    m = Mapper(scale=1)
+    places = closing(m, rng)
+    shut = places[-8:].mean(axis=0) - places[:8].mean(axis=0)
+    assert np.abs(shut).max() < 10          # it would be 48 mm down and 37 mm in otherwise
+    places = closing(m, rng, start=1.0, shut=False)
+    assert np.abs(places[-8:].mean(axis=0) - places[:8].mean(axis=0)).max() < 10
+    assert np.abs(m.still.shift).max() < 0.04   # back about where it started, and the rest fades
+
+
+def test_a_still_hand_stays_put_whatever_the_readings_do():
+    """Shaky readings, with some well out, used to add up to the arm drifting away."""
+    rng = np.random.default_rng(2)
+    m = Mapper(scale=1)
+    places = np.array([place(m, size=0.2 * (1 + rng.normal(0, 0.03)) * (0.75 if rng.random() < 0.05 else 1),
+                             openness=1.45 + rng.normal(0, 0.08), y=0.5 + rng.normal(0, 0.003), time=t)
+                       for t in np.arange(0, 60, 1 / 30)])
+    off = np.abs(places - places[:30].mean(axis=0))
+    assert off[:, 2].max() < 10                 # up and down
+    assert np.median(off[:, 0]) < 15            # in and out, which the old way had typically 10 cm out, or more
+
+
 def test_smooths_out_shake_without_much_delay():
     rng = np.random.default_rng(1)
-    m = Mapper()
+    m = Mapper(scale=1)
     times = np.arange(0, 3, 1 / 30)
     shaky = [place(m, x=0.5 + rng.normal(0, 1 / 640), y=0.5 + rng.normal(0, 1 / 480),
                    size=0.2 * (1 + rng.normal(0, 0.01)), time=t) for t in times]
@@ -118,7 +182,7 @@ def test_smooths_out_shake_without_much_delay():
     assert max(shake[1:]) < 0.4     # was 1 mm
     assert shake[0] < 1.5           # was 5 mm
     # Moving at 30 cm a second, it's at most a frame or so behind.
-    m = Mapper()
+    m = Mapper(scale=1)
     speed = 0.3 / (4 / 3 * 0.475)   # picture widths a second
     moved = [place(m, x=0.2 + speed * t, time=t)[1] for t in times[:30]]
     exact = -(speed * times[29] - 0.3) * 4 / 3 * 475
@@ -184,21 +248,72 @@ def test_torch_switches_once_per_peace_sign():
 
 def test_a_side_camera_sees_in_and_out():
     """Moving towards the Mac is moving across the side camera's picture."""
-    m = Mapper(side=True)
-    start = m.target(hand(), hand())["hand"]
-    moved = m.target(hand(size=0.3), hand(x=0.6))["hand"]     # how big the palm looks to the Mac doesn't count
+    m = Mapper(side=True, scale=1)
+    start = m.target(hand(), [hand()])["hand"]
+    moved = m.target(hand(size=0.3), [hand(x=0.6)])["hand"]   # how big the palm looks to the Mac doesn't count
     assert moved[0] - start[0] == pytest.approx(0.1 * 4 / 3 * 475, abs=0.1)
-    flipped = Mapper(side=True, side_flip=True)
-    start = flipped.target(hand(), hand())["hand"]
-    assert flipped.target(hand(), hand(x=0.6))["hand"][0] - start[0] == pytest.approx(-0.1 * 4 / 3 * 475, abs=0.1)
+    flipped = Mapper(side=True, side_flip=True, scale=1)
+    start = flipped.target(hand(), [hand()])["hand"]
+    assert flipped.target(hand(), [hand(x=0.6)])["hand"][0] - start[0] == pytest.approx(-0.1 * 4 / 3 * 475, abs=0.1)
 
 
-def test_when_the_side_camera_loses_the_hand_in_and_out_stays_put():
-    m = Mapper(side=True)
-    assert m.target(hand(), None)["hand"][0] == 0             # not seen yet
-    first = m.target(hand(), hand(x=0.6))["hand"][0]
+def test_when_the_side_camera_loses_the_hand_the_front_camera_fills_in():
+    m = Mapper(side=True, scale=1)
+    assert m.target(hand(), [])["hand"][0] == 0               # not seen yet
+    first = m.target(hand(), [hand(x=0.6)])["hand"][0]
     assert first == 0                                         # no jump when it first sees the hand
-    assert m.target(hand(size=0.3), None)["hand"][0] == first
-    again = m.target(hand(), hand(x=0.3))["hand"][0]          # seen somewhere else: carries on from there
-    assert again == first
-    assert m.target(hand(), hand(x=0.4))["hand"][0] - again == pytest.approx(0.1 * 4 / 3 * 475, abs=0.1)
+    # Lost, then the palm looks a quarter bigger to the front camera: about 10 cm closer.
+    assert m.target(hand(), [])["hand"][0] == 0
+    assert m.target(hand(size=0.25), [])["hand"][0] == pytest.approx(0.2 * 497, abs=1)
+    # Seen again 0.1 further across: exactly that far from where it was first seen, whatever the guess was.
+    assert m.target(hand(size=0.25), [hand(x=0.7)])["hand"][0] == pytest.approx(0.1 * 4 / 3 * 475, abs=0.1)
+
+
+def in_and_out(seconds, y=0.5, other=None, misjudged=1.0, shake=0.0, every=1.5, late=0.0):
+    """What the cameras see, 30 times a second, while your hand moves 10 cm towards the Mac and back from 50 cm
+    away: (how far forward it is, the front camera's hand, the side camera's hands). other: where another hand
+    is in the side camera's picture; it stays put. misjudged: how many times too far the front camera thinks
+    your hand moves. shake: how much it misjudges the palm's size from one picture to the next. every: seconds
+    to move there and back. late: how much later the side camera's pictures arrive."""
+    focal = 4 / 3 / 2 / math.tan(math.radians(cfg.CAMERA_FOV) / 2)
+    noise = random.Random(1)
+    for i in range(int(seconds * 30)):
+        t = i / 30
+        forward = 100 * math.sin(2 * math.pi * t / every)
+        size = cfg.PALM * focal / (500 - misjudged * forward) * (1 + noise.gauss(0, shake))
+        side = hand(x=0.5 + 100 * math.sin(2 * math.pi * (t - late) / every) / (4 / 3 * 475), time=t)
+        yield forward, hand(y=y, size=size, time=t), ([hand(*other, size=0.13, time=t)] if other else []) + [side]
+
+
+def test_the_side_camera_goes_by_the_hand_that_moves_with_yours():
+    """As when your other hand rests in its view. The hand still at first looks more like yours, being about
+    as high as it, so it goes by that until your hand moves."""
+    m = Mapper(side=True)
+    for i, (forward, front, sides) in enumerate(in_and_out(3, y=0.7, other=(0.44, 0.73))):
+        m.target(front, sides)
+        if i == 0:
+            assert m.judged(sides) == ["yours", ""]
+        if i >= 30:     # then it follows your hand, and makes up for how it moved meanwhile, as the front camera saw
+            assert m.judged(sides) == ["not yours", "yours"]
+            assert m.forward == pytest.approx(forward, abs=30)      # the front camera's guess is 2 pictures behind
+
+
+def test_with_only_something_that_doesnt_move_with_your_hand_it_goes_by_the_front_camera():
+    m = Mapper(side=True)
+    for i, (forward, front, sides) in enumerate(in_and_out(3, other=(0.44, 0.73))):
+        m.target(front, sides[:1])
+        if i == 60:
+            assert m.judged(sides[:1]) == ["not yours"]
+            offset = m.forward - forward
+        if i > 60:      # the front camera judges how far by how big your palm looks: exactly, 2 pictures late
+            assert m.forward - forward == pytest.approx(offset, abs=60)     # it moves 200 mm
+
+
+@pytest.mark.parametrize("how", [dict(misjudged=3, shake=0.03), dict(every=0.5, late=0.15)],
+                         ids=["front camera misjudges it", "side camera's pictures come late"])
+def test_your_hand_stays_yours(how):
+    m = Mapper(side=True)
+    for forward, front, sides in in_and_out(6, **how):
+        m.target(front, sides)
+        assert m.judged(sides) == ["yours"]
+        assert m.pick.tracks[0].mine is not False

@@ -2,19 +2,23 @@
 """Steer a Waveshare RoArm-M3 with your hand, using your webcam. See README.md."""
 
 import argparse
+import json
 import time
+from collections import deque
+from pathlib import Path
 
 import cv2
 
 from roarm_hand import config as cfg
 from roarm_hand.display import draw
-from roarm_hand.follower import HOMING, Follower
+from roarm_hand.follower import FOLLOWING, HOMING, Follower
 from roarm_hand.hand import HandTracker, Mapper, PeaceSwitch
 from roarm_hand.link import ArmError, HttpLink, SerialLink
 from roarm_hand.side import SideCamera
 from roarm_hand.sim import SimLink
 
 WINDOW = "RoArm-M3 hand follow"
+LOG = Path(__file__).with_name("last_follow.json")   # what the cameras saw in the last 2 minutes, to find problems with
 
 
 def open_camera(source, side=False):
@@ -44,7 +48,8 @@ def run(link, cap, args, side_cap=None):
     side = SideCamera(side_cap, start) if side_cap else None
     if side:
         side.start()
-    fps, missed, warned = 0.0, 0, False
+    fps, missed, warned, told = 0.0, 0, False, False
+    log = deque(maxlen=3600)
     try:
         while True:
             ok, frame = cap.read()
@@ -59,17 +64,29 @@ def run(link, cap, args, side_cap=None):
             missed = 0
             frame = cv2.flip(frame, 1)      # like a mirror: your right is on the right
             hand = tracker.find(frame, now - start)
-            seen_side = side.latest(now) if side else (None, None)
-            if hand:
-                follower.set_target(mapper.target(hand, seen_side[0]))
+            sides, side_picture = side.latest(now) if side else ([], None)
+            if follower.state != FOLLOWING:
+                mapper.gain = mapper.scale      # worked out afresh until you start, so the video shows what it'll be
+            target = mapper.target(hand, sides) if hand else None
+            if target:
+                follower.set_target(target)
+            judged = mapper.judged(sides) if hand else [""] * len(sides)
+            log.append([round(now - start, 3), seen(hand), [seen(h) + [j] for h, j in zip(sides, judged)],
+                        [round(v, 1) for v in target["hand"]] if target else None, follower.state,
+                        round(side.fps) if side else None])
             if side and side.error and not warned:
-                print(side.error + " In and out stays where it is.")
+                print(side.error + " In and out goes by the Mac's camera only.")
                 warned = True
+            if "not yours" in judged and not told:
+                print("The side camera sees a hand that doesn't move with yours, probably your other hand, and goes "
+                      "by the Mac's camera instead. Keep anything hand-shaped out of the side camera's view.")
+                told = True
             if peace.update(bool(hand and hand.peace), now):
                 follower.toggle_light()
             fps = 0.9 * fps + 0.1 / max(now - last, 1e-3)
             last = now
-            draw(frame, follower, hand, fps, args.gripper_only, args.facing_me, seen_side if side else None)
+            draw(frame, follower, hand, fps, args.gripper_only, args.facing_me,
+                 (sides, judged, side_picture, side.fps) if side else None, mapper.gain)
             cv2.imshow(WINDOW, frame)
 
             key = cv2.waitKey(1) & 0xFF
@@ -93,8 +110,16 @@ def run(link, cap, args, side_cap=None):
         if side:
             side.stop()
             side_cap.release()
+        LOG.write_text(json.dumps({"args": vars(args),
+                                   "columns": ["time", "front", "side", "target", "state", "side fps"],
+                                   "hand": ["x", "y", "size", "openness", "aspect", "side: whose"],
+                                   "frames": list(log)}))
         cv2.destroyAllWindows()
         print("Stopped. The arm holds its position.")
+
+
+def seen(hand):
+    return [round(v, 4) for v in (hand.x, hand.y, hand.size, hand.openness, hand.aspect)] if hand else None
 
 
 def parse_args(argv=None):
@@ -105,8 +130,10 @@ def parse_args(argv=None):
     how.add_argument("--dry-run", action="store_true", help="use a pretend arm, shown on screen")
     ap.add_argument("--gripper-only", action="store_true", help="only the gripper follows your hand")
     ap.add_argument("--speed", type=float, default=1.0, help="0.3 is slow and careful, 1 is normal")
-    ap.add_argument("--scale", type=float, default=cfg.SCALE,
-                    help="mm the gripper moves for each mm your hand moves; 0.5 for fine work")
+    ap.add_argument("--scale", type=lambda text: None if text == "auto" else float(text), default=cfg.SCALE,
+                    help="mm the gripper moves for each mm your hand moves, such as 0.5 for fine work. The default, "
+                         "auto, works it out when you press SPACE so that moving your hand across the picture swings "
+                         "the arm from one side to the other")
     ap.add_argument("--camera", default="0", help="camera number (default 0) or a video file")
     ap.add_argument("--facing-me", action="store_true", help="the arm faces you instead of the way you face")
     ap.add_argument("--no-depth", action="store_true", help="don't reach in and out with hand distance")
@@ -117,7 +144,7 @@ def parse_args(argv=None):
     args = ap.parse_args(argv)
     if not 0.1 <= args.speed <= 1.5:
         ap.error("--speed must be between 0.1 and 1.5")
-    if not 0.1 <= args.scale <= 5:
+    if args.scale is not None and not 0.1 <= args.scale <= 5:
         ap.error("--scale must be between 0.1 and 5")
     if args.side_camera and args.no_depth:
         ap.error("--side-camera is for reaching in and out, which --no-depth turns off")

@@ -6,5 +6,6 @@ __pycache__/
 hand_landmarker.task
 *.part
 last_drawing.json
+last_follow.json
 circles_log*.json
 slow_log.json

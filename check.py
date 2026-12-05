@@ -164,16 +164,17 @@ def watch_both(front_cap, side_cap, trackers, start, words):
         if not (ok and ok_side):
             raise SystemExit("A camera stopped sending pictures.")
         front = cv2.flip(front, 1)
-        hands = [tracker.find(picture, time.monotonic() - start) for tracker, picture in zip(trackers, (front, side))]
+        hands = [tracker.find_all(picture, time.monotonic() - start)
+                 for tracker, picture in zip(trackers, (front, side))]
         doing = time.monotonic() - began > SIDE_READY
         if doing:
-            seen.append(hands)
+            seen.append((hands[0][0] if hands[0] else None, hands[1]))
         tiles = []
-        for picture, hand, name in zip((front, side), hands, ("Mac", "side")):
-            if hand:
+        for picture, found, name in zip((front, side), hands, ("Mac", "side")):
+            for hand in found:
                 draw_hand(picture, hand)
             tile = cv2.resize(picture, (round(360 * picture.shape[1] / picture.shape[0]), 360))
-            text(tile, name if hand else name + ": can't see your hand", 10, 345, (0, 170, 255), 0.7, 2)
+            text(tile, name if found else name + ": can't see your hand", 10, 345, (0, 170, 255), 0.7, 2)
             tiles.append(tile)
         picture = np.hstack(tiles)
         text(picture, ("Now: " if doing else "Get ready: ") + words, 10, 32, (0, 170, 255), 0.75, 2)
@@ -184,9 +185,18 @@ def watch_both(front_cap, side_cap, trackers, start, words):
 
 
 def judge_side(in_out, sideways):
-    """From the hands both cameras saw while yours moved towards the Mac and back, then left and right:
-    whether the side camera works, whether it needs --side-flip, and what to say."""
+    """From the hands both cameras saw while yours moved towards the Mac and back, then left and right
+    (lists of the Mac's hand or None, and a list of the side camera's hands): whether the side camera works,
+    whether it needs --side-flip, and what to say."""
     said = []
+    for seen in (in_out, sideways):
+        two = sum(1 for _, sides in seen if len(sides) > 1) / max(1, len(seen))
+        if two > 0.2:
+            said.append((False, f"the side camera saw two hands {100 * two:.0f}% of the time. Keep your other hand, "
+                                "and anything that looks like a hand, out of its view"))
+            return False, False, said
+    in_out, sideways = ([(front, sides[0] if len(sides) == 1 else None) for front, sides in seen]
+                        for seen in (in_out, sideways))
     for seen in (in_out, sideways):
         share = sum(1 for front, side in seen if side) / max(1, sum(1 for front, side in seen if front))
         if share < 0.6:
@@ -229,7 +239,7 @@ def check_side(args):
         raise SystemExit("Give the side camera's number, as in: python check.py side --side-camera 1\n"
                          "python check.py cameras shows the numbers.")
     front_cap, side_cap = open_camera(args.camera), open_camera(args.side_camera, side=True)
-    trackers = [HandTracker(), HandTracker()]
+    trackers = [HandTracker(), HandTracker(hands=2)]      # to notice your other hand in the side camera's view
     start = time.monotonic()
     print("Follow the instructions in the video window. Hold your hand up with your palm towards the Mac.")
     try:

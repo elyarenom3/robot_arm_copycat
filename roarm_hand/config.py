@@ -21,11 +21,14 @@ LET_GO = FIST + 0.12        # ...and stays closed until your hand opens past thi
 OPEN = 1.50                 # at or above this it is fully open
 ROLL_GAIN = 1.0             # how far the jaws turn for each bit you tilt your hand sideways
 ROLL_SLACK = 0.1            # tilting less than this (about 6 degrees) keeps the jaws level
-GRIP_HOLD = 1.0             # while your hand opens or closes faster than this (openness a second), its distance
-                            # is held: the webcam misreads it then
+GRIP_HOLD = 1.0             # while your hand opens or closes faster than this (openness a second), where it is
+                            # is held: the cameras misread it then
 
 # How your hand's movements become the gripper's. The webcam judges distance by how big your palm looks.
-SCALE = 1.0                 # the gripper moves this many mm for each mm your hand moves (--scale)
+SCALE = None                # the gripper moves this many mm for each mm your hand moves (--scale). None works it
+                            # out when you press SPACE, from how far your hand is from the camera, so that your
+SWEEP = 900.0               # hand crossing the picture sends the gripper this far sideways (mm): from one side of
+                            # where the arm can turn to the other. Raise it to make the arm move further
 PALM = 95.0                 # your palm's length in mm, wrist to the knuckle of your middle finger
 CAMERA_FOV = 65.0           # how wide the camera sees, in degrees. Check with the distance shown on the video
 # Smoothing takes out the shake: (how much it smooths a still hand, how quickly that lets up as your hand
