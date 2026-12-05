@@ -12,6 +12,7 @@ import check
 import hand_follow
 from roarm_hand import config as cfg
 from roarm_hand.link import SerialLink
+from roarm_hand.plotter import PERIOD
 from roarm_hand.sim import FakeArm, SimLink
 from test_hand import camera_picture
 
@@ -100,7 +101,8 @@ def test_circles_check_tries_each_setting_and_saves_what_happened(clock, monkeyp
     monkeypatch.setattr("builtins.input", lambda question: next(answers))
     monkeypatch.setattr(check, "CIRCLES_LOG", tmp_path / "circles_log.json")
     monkeypatch.setattr(check, "CIRCLES", check.CIRCLES + [
-        ("gently, wrist and jaws still, not asked", dict(push=False, acc=10, still=(3, 4), poll=False, strength={2: 24}))])
+        ("paced, gently, wrist and jaws still, not asked",
+         dict(push=False, pace=1.25, acc=10, still=(3, 4), poll=False, strength={2: 24}))])
     link = SimLink(FakeArm())
     sent = []
     send = link.send
@@ -111,7 +113,8 @@ def test_circles_check_tries_each_setting_and_saves_what_happened(clock, monkeyp
     assert [c["name"] for c in saved["circles"]] == [name for name, _ in check.CIRCLES]
     for circle in saved["circles"]:
         steps = np.array(circle["steps"])
-        assert len(steps) > 150
+        laps = 2 if circle["push"] else 1
+        assert len(steps) > 3.5 / circle["speed"] * laps / PERIOD      # each lap takes 4 s at the usual speed
         extra = np.abs(steps[:, 1:6] - steps[:, 7:12]).max()
         assert (extra > 0) == circle["push"]                    # the extra push only where it says so
         moved = np.ptp(steps[:, 7:12], axis=0) > 0.05
@@ -120,7 +123,7 @@ def test_circles_check_tries_each_setting_and_saves_what_happened(clock, monkeyp
         assert (reports > 50) == circle["poll"]                 # asked where it is only where it says so
         paced = steps[:, 20]
         assert (paced > 0).all() if circle["pace"] else (paced == 0).all()
-        assert np.median(np.diff(steps[:, 0])) == pytest.approx(circle["period"])
+        assert np.median(np.diff(steps[:, 0])) == pytest.approx(PERIOD)
         if circle["poll"]:
             seconds = steps[-1, 0] - steps[0, 0]
             assert 10 < reports / seconds < 14                  # as often as it can answer, whatever the steps

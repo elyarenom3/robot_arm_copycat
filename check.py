@@ -29,7 +29,6 @@ from roarm_hand.follower import FOLLOWING, PAUSED, Follower
 from roarm_hand.hand import HandTracker
 from roarm_hand.kinematics import points, pose_of
 from roarm_hand.link import ArmError, HttpLink, SerialLink, grip_cmd, joints_cmd, strength_cmd
-from roarm_hand import plotter
 from roarm_hand.plotter import ALL, PERIOD, READY, Plotter, pace
 
 WINDOW = "Hand check"
@@ -41,8 +40,10 @@ STEPS = 4096 / (2 * math.pi)    # motor steps in a radian
 SLOW = 3.0                      # seconds for each move in check_slow
 
 # Each circle changes one thing from the first, so whichever looks smoother shows what fixes the jitter.
-# Earlier rounds showed it isn't the extra push, the strength of any motor, gentle starts and stops alone,
-# a speed alone, the wrist or the jaws, or asking where the arm is. It only jitters while moving.
+# On one arm, the jitter only came while moving, and only moving faster made it less: slowly, the shoulder and
+# elbow stick and slip. Neither the extra push, the strength of any motor, gentle starts and stops (with or
+# without a speed), holding the wrist or the jaws still, nor asking where the arm is less often made a difference.
+# Steps twice as often fill the arm's queue of commands ("Queue full"), so it drops some.
 #   push      the extra push to beat friction, learned during a first lap
 #   base      the base motor's strength: its push for how far off it is. 16 is the arm's own setting
 #   strength  other motors' strengths (2 shoulder, 3 elbow, 4 wrist, 5 jaws' turning), 16 if not given
@@ -50,17 +51,12 @@ SLOW = 3.0                      # seconds for each move in check_slow
 #   still     joints held where they are (0 base ... 3 wrist, 4 jaws' turning)
 #   poll      ask the arm where it is while moving, 12.5 times a second
 #   acc       how gently the motors start and stop: 0 is as hard as they can, 10 is 1000 steps/s²
-#   period    seconds between steps
 #   speed     how many times faster than the practice circles
-USUAL = dict(push=True, base=cfg.BASE_STRENGTH, strength={}, pace=0.0, still=(), poll=True, acc=0, period=0.04,
-             speed=1.0)
+USUAL = dict(push=True, base=cfg.BASE_STRENGTH, strength={}, pace=0.0, still=(), poll=True, acc=0, speed=1.0)
 CIRCLES = [
-    ("as drawing does now", {}),
-    ("each step at the speed it needs, speeding up gently", dict(pace=1.0, acc=10)),
-    ("each step a little faster than it needs, speeding up gently", dict(pace=1.25, acc=10)),
-    ("twice as many steps, half the size", dict(period=0.02)),
-    ("twice as many steps, at the speed each needs, speeding up gently", dict(period=0.02, pace=1.0, acc=10)),
-    ("as drawing does now, but twice as fast", dict(speed=2.0)),
+    ("as the arm practises now", {}),
+    ("half as fast", dict(speed=0.5)),
+    ("half as fast again", dict(speed=1.5)),
 ]
 
 
@@ -229,17 +225,16 @@ def check_circles(link, args):
             for _ in p.hold(PAUSE):
                 pass
             ring = [(x + 30 * math.cos(a), y + 30 * math.sin(a), z) for a in np.linspace(0, 2 * math.pi * laps, 60 * laps)]
-            plotter.PERIOD = s["period"]
+            steps = [p.joints(*q) for q in pace(ring, cfg.PEN_SPEED * 1.5 * s["speed"])]
+            if None in steps:
+                raise ArmError("That's out of the arm's reach.")
+            here, start = list(p.target), len(p.log)
+            p.polling = s["poll"]
             try:
-                steps = [p.joints(*q) for q in pace(ring, cfg.PEN_SPEED * 1.5 * s["speed"])]
-                if None in steps:
-                    raise ArmError("That's out of the arm's reach.")
-                here, start = list(p.target), len(p.log)
-                p.polling = s["poll"]
                 for joints in steps:
                     p.step([here[i] if i in s["still"] else q for i, q in enumerate(joints)], ALL if s["push"] else ())
             finally:
-                plotter.PERIOD, p.polling = PERIOD, True
+                p.polling = True
             log.append({"name": name, **s, "steps": p.log[start:]})
         p.acc, p.pace = 0, 0.0
         for _ in p.to(x, y, z, learn=()):

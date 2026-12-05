@@ -21,14 +21,14 @@ except ImportError:
 
 WINDOW = "Draw with the arm"
 (X0, X1), (Y0, Y1) = cfg.PAPER_X, cfg.PAPER_Y
-SCALE = 6                           # pixels per mm
+SCALE = min(6, 880 / (Y1 - Y0), 620 / (X1 - X0))   # pixels per mm, to fit a laptop's screen
 W, H = int((Y1 - Y0) * SCALE), int((X1 - X0) * SCALE)
 TOP, BOTTOM = 72, 30                # bars above and below the paper
 LIVE = 5                            # most pixels of smoothing while you're still drawing, so the ink stays put
 SHARP = 2                           # the picture has this many times more pixels, for sharp screens
 ENTER, SPACE, ESC = "\r", " ", "\x1b"
 LOG = Path(__file__).with_name("last_drawing.json")     # what the arm was told and what it did, to find problems with
-TOUCH = ((200, -55), (200, 55), (270, 0))       # where the pen is lowered to find the paper
+TOUCH = ((X0 + 20, Y0 + 25), (X0 + 20, Y1 - 25), (X1 - 15, 0.0))    # where the pen is lowered to find the paper
 NUDGE = {"s": -1, "S": -5, "w": 1, "W": 5}      # mm
 PAPER, BAR = (250, 250, 250), (45, 45, 45)
 INK, DRAWN, ARM = (40, 40, 40), (190, 190, 190), (230, 120, 0)
@@ -133,7 +133,7 @@ class App:
                     break
                 _, _, z = p.end()
                 if p.joints(x, y, z + NUDGE[key]):
-                    yield from p.to(x, y, z + NUDGE[key], cfg.PEN_SPEED, learn=())
+                    yield from p.to(x, y, z + NUDGE[key], cfg.LAND_SPEED, learn=())
             yield from p.hold(0.5)
             touches.append(p.position())
             yield from p.to(x, y, p.end()[2] + cfg.PEN_LIFT)

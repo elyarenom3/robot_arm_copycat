@@ -29,8 +29,9 @@ DOWN = math.pi / 2
 ALL = (0, 1, 2, 3, 4)
 
 
-def pace(path, speed, accel=100.0):
-    """Points along path, one per PERIOD: smooth starts and stops, and slowing for sharp corners."""
+def pace(path, speed, accel=100.0, bend=None):
+    """Points along path, one per PERIOD: smooth starts and stops, and stopping at sharp corners. Given bend,
+    the most sideways acceleration in mm/s², it slows for tight curves too, as a car does."""
     path = np.array(path, float)
     steps = np.linalg.norm(np.diff(path, axis=0), axis=1)
     path = path[np.append(True, steps > 1e-6)]
@@ -40,11 +41,23 @@ def pace(path, speed, accel=100.0):
     along = np.append(0, np.cumsum(steps))
     way = np.diff(path, axis=0) / steps[:, None]
     sharp = np.sum(way[1:] * way[:-1], axis=1) < 0.6
-    stops = np.concatenate(([0], along[1:-1][sharp], [along[-1]]))
+    at = np.concatenate(([0], along[1:-1][sharp], [along[-1]]))     # where it must stop...
+    most = np.zeros(len(at))                                        # ...or slow down to this
+    if bend and len(path) > 2:
+        # How much the path turns over 3 mm around each point, so that a little shake doesn't count.
+        here = along[1:-1]
+        a, b, c = (np.array([np.interp(here + d, along, path[:, k]) for k in range(path.shape[1])]).T
+                   for d in (-1.5, 0.0, 1.5))
+        u, v = b - a, c - b
+        cos = np.sum(u * v, axis=1) / np.maximum(np.linalg.norm(u, axis=1) * np.linalg.norm(v, axis=1), 1e-9)
+        curve = np.arccos(np.clip(cos, -1, 1)) / 1.5               # 1 / radius
+        tight = curve > bend / speed ** 2
+        at = np.concatenate((at, here[tight]))
+        most = np.concatenate((most, np.sqrt(bend / curve[tight])))
     out, s = [path[0]], 0.0
     while s < along[-1]:
-        near = np.min(np.abs(stops - s))
-        s += clamp(math.sqrt(2 * accel * near), 4.0, speed) * PERIOD
+        fastest = math.sqrt(np.min(most ** 2 + 2 * accel * np.abs(at - s)))
+        s += clamp(fastest, 4.0, speed) * PERIOD
         out.append([np.interp(min(s, along[-1]), along, path[:, k]) for k in range(path.shape[1])])
     return np.array(out)
 
@@ -251,8 +264,8 @@ class Plotter:
         before_y = clamp(2 * y - ahead[1], *cfg.PAPER_Y)
         yield from self.to(before_x, before_y, self.height(before_x, before_y, cfg.PEN_LIFT))
         yield from self.to(x, y, self.height(x, y, cfg.PEN_LIFT), cfg.PEN_SPEED)
-        yield from self.to(x, y, self.height(x, y, 3), cfg.PEN_SPEED)
-        yield from self.to(x, y, self.height(x, y, -self.press), cfg.PEN_SPEED, learn=())
+        yield from self.to(x, y, self.height(x, y, 3), cfg.LAND_SPEED)
+        yield from self.to(x, y, self.height(x, y, -self.press), cfg.LAND_SPEED, learn=())
         # The pen stops at the paper, which shows how high it really is. Aim to press half as deep as allowed.
         yield from self.hold(0.25)
         found = self.position()[2] - self.height(x, y, -self.press / 2)
@@ -266,12 +279,12 @@ class Plotter:
             self.down = False
             self.slew = 0.5
         x, y, _ = self.end()
-        yield from self.to(x, y, self.height(x, y, 3), cfg.PEN_SPEED, learn=())
+        yield from self.to(x, y, self.height(x, y, 3), cfg.LAND_SPEED, learn=())
         yield from self.to(x, y, self.height(x, y, cfg.PEN_LIFT))
 
     def trace(self, line):
         """Follow a line with the pen on the paper."""
-        path = pace([(x, y, self.height(x, y, -self.press)) for x, y in line], cfg.PEN_SPEED)
+        path = pace([(x, y, self.height(x, y, -self.press)) for x, y in line], cfg.PEN_SPEED, bend=cfg.PEN_BEND)
         if None in [self.joints(*p) for p in path]:
             raise ArmError("That's out of the arm's reach.")
         ahead = next((q for q in line if math.dist(q, line[0]) > 1.5), line[-1])

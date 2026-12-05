@@ -113,10 +113,10 @@ python draw.py
 The first time you press ENTER, the window takes you through the set-up:
 
 1. The arm moves to a spot in front of it and opens its jaws.
-2. Tape your paper down with its middle under the jaws. The drawing will be 15 cm wide and 10 cm deep.
+2. Tape your paper down with its middle under the jaws and a long side facing the arm. The drawing is A5 size, 21 cm wide and 14.8 cm deep, so A5 paper fits it exactly; A4 works too.
 3. Hold a pen between the jaws, pointing straight down, and the jaws close on it slowly. A felt-tip is best, as it needs little pressure. It should stick out 3 to 9 cm.
 4. At three places, lower the pen with S until it just touches the paper.
-5. The arm practises circles in the air for about 20 seconds, to learn how far its joints stop short.
+5. The arm practises circles in the air for about 15 seconds, to learn how far its joints stop short.
 
 After that it draws. Lines you add later are drawn on the same paper without another set-up.
 
@@ -136,7 +136,9 @@ For neat lines, the pen should only just touch the paper. A pen pressed hard is 
 
 What the arm did, and anything it reported, is saved in `last_drawing.json` when you quit, which helps to find out what went wrong.
 
-If the arm jitters or jerks, even in the air, run `python check.py circles`. The arm draws five circles in the air, well above the paper, each with one thing changed, and asks which jittered less. What happened is saved in `circles_log.json`.
+Lines are drawn at 3 cm a second, slowing down only for tight curves: the motors stick and slip when they move slowly, which shakes the pen. `PEN_SPEED` and `PEN_BEND` in `roarm_hand/config.py` set this.
+
+If the arm jitters or jerks, even in the air, run `python check.py circles`. The arm draws three circles in the air, well above the paper, at different speeds, and asks which jittered less. What happened is saved in `circles_log.json`.
 
 `python check.py slow` moves the base, elbow and shoulder slowly, each once timed by its own motor and once in small steps the way drawing does, to tell whether the jitter comes from the motors or from how they're told to move. It saves `slow_log.json`.
 
