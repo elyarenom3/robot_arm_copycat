@@ -83,11 +83,13 @@ def draw(frame, follower, hand, fps, gripper_only=False, facing_me=False):
         text(frame, "PAUSED - press SPACE to start", 10, 28, ORANGE, 0.75, 2)
     if hand:
         opened = scale(hand.openness, cfg.FIST, cfg.OPEN)
-        words = "open" if opened == 1 else "closed" if opened == 0 else f"{100 * opened:.0f}% open"
+        words = "peace sign" if hand.peace else "open" if opened == 1 else "closed" if opened == 0 else f"{100 * opened:.0f}% open"
         text(frame, f"hand: {words}  ({hand.openness:.2f}; closed below {cfg.FIST}, open above {cfg.OPEN})", 10, 52)
     else:
         text(frame, "no hand in view, so the arm holds still", 10, 52, ORANGE)
+    if follower.light:
+        text(frame, "TORCH ON", w - 130, 28, (0, 255, 255), 0.7, 2)
     text(frame, follower.message or f"{fps:.0f} fps", 10, 74, RED if follower.message else GREY, 0.45)
     if follower.link.joints:
         draw_arm(frame, follower.link.joints, w - 375, h - 26 - 125, 125, facing_me)
-    text(frame, "SPACE start/pause   H home   W/S tilt   A/D turn jaws   Q quit", 10, h - 9, GREY, 0.45)
+    text(frame, "SPACE start/pause   H home   W/S tilt   A/D turn jaws   L torch   Q quit", 10, h - 9, GREY, 0.45)

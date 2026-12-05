@@ -1,7 +1,7 @@
 """Connections to the arm. All of them speak Waveshare's JSON commands:
 
     T:102  move every joint        T:105  ask for the current joint angles
-    T:106  move only the gripper
+    T:106  move only the gripper      T:114  set the torch's brightness
 """
 
 import http.client
@@ -39,6 +39,10 @@ def joints_cmd(joints):
 
 def grip_cmd(grip):
     return {"T": 106, "cmd": round(grip, 4), "spd": 0, "acc": 0}
+
+
+def light_cmd(on):
+    return {"T": 114, "led": 255 if on else 0}
 
 
 def parse_joints(text):

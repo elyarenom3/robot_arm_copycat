@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 
 from roarm_hand import config as cfg
-from roarm_hand.hand import Hand, HandTracker, Mapper
+from roarm_hand.hand import Hand, HandTracker, Mapper, PeaceSwitch
 
 DATA = os.path.join(os.path.dirname(__file__), "data")
 
@@ -31,7 +31,7 @@ def see(*pictures):
 
 
 @pytest.mark.parametrize("flip", [False, True], ids=["one hand", "other hand"])
-@pytest.mark.parametrize("name, grip", [("fist.jpg", cfg.GRIP_CLOSED), ("open_hand.jpg", cfg.GRIP_OPEN)])
+@pytest.mark.parametrize("name, grip", [("fist.jpg", cfg.GRIP_SQUEEZE), ("open_hand.jpg", cfg.GRIP_OPEN)])
 def test_open_hand_opens_and_fist_closes(name, grip, flip):
     picture = camera_picture(name)
     if flip:
@@ -80,12 +80,12 @@ def test_reach():
 
 
 def test_gripper_follows_gradually():
-    grips = [Mapper().target(hand(openness=o))["grip"] for o in (1.0, 1.3, 1.37, 1.44, 1.7)]
+    grips = [Mapper().target(hand(openness=o))["grip"] for o in (1.0, 1.35, 1.4, 1.45, 1.7)]
     assert grips == sorted(grips, reverse=True)
     assert len(set(grips)) == 5
 
 
-@pytest.mark.parametrize("name, grip", [("fist.jpg", cfg.GRIP_CLOSED), ("open_hand.jpg", cfg.GRIP_OPEN)])
+@pytest.mark.parametrize("name, grip", [("fist.jpg", cfg.GRIP_SQUEEZE), ("open_hand.jpg", cfg.GRIP_OPEN)])
 def test_tilting_the_hand_turns_the_jaws(name, grip):
     """Also checks that tilting doesn't open or close the gripper by accident."""
     picture = camera_picture(name, height=260)
@@ -104,3 +104,33 @@ def test_jaw_directions():
     assert Mapper().target(hand(lean=0.15))["roll"] == 0        # small tilts keep the jaws level
     assert Mapper().target(hand(lean=1.9))["roll"] == cfg.ROLL_LIMIT
     assert "roll" not in Mapper().target(hand(lean=3.0))        # upside down
+
+
+def test_a_fist_stays_closed_until_the_hand_clearly_opens():
+    m = Mapper()
+    grips = [m.target(hand(openness=o))["grip"] for o in (1.7, 1.2, 1.35, 1.4, 1.2, 1.45)]
+    assert grips[0] == cfg.GRIP_OPEN
+    assert grips[1:5] == [cfg.GRIP_SQUEEZE] * 4
+    assert grips[5] < 2
+
+
+def test_peace_sign_is_recognised_and_leaves_the_gripper_alone():
+    peace = see(camera_picture("peace.jpg"))
+    assert peace.peace
+    assert not see(camera_picture("fist.jpg")).peace
+    assert not see(camera_picture("open_hand.jpg")).peace
+    m = Mapper()
+    assert "grip" not in m.target(peace)
+    m.target(hand(openness=0.8))
+    assert m.target(peace)["grip"] == cfg.GRIP_SQUEEZE      # still holding what the fist held
+
+
+def test_torch_switches_once_per_peace_sign():
+    def switches(frames):
+        switch = PeaceSwitch()
+        return [i for i, peace in enumerate(frames) if switch.update(peace, i / 30)]
+
+    assert len(switches([True] * 90)) == 1                              # held for 3 s
+    assert switches([True] * 10 + [False] * 30) == []                   # too short
+    assert len(switches([True] * 10 + [False] * 3 + [True] * 20)) == 1  # a glitch in the middle
+    assert len(switches(([True] * 30 + [False] * 30) * 2)) == 2

@@ -4,7 +4,8 @@ Steer a Waveshare RoArm-M3 robot arm with your hand, using a webcam. [MediaPipe]
 
 | Your hand | The arm |
 | --- | --- |
-| opens / closes | the gripper opens / closes |
+| opens / closes | the gripper opens / closes; a fist shuts it completely |
+| peace sign ✌️, held for half a second | the torch switches on or off |
 | tilts sideways, like turning a steering wheel | the jaws turn the same way |
 | moves left / right | turns left / right |
 | moves up / down | moves up / down |
@@ -81,6 +82,7 @@ Click the video window, hold up your hand, and press SPACE. Nothing moves until 
 | H | go back to the start pose, then pause (the gripper keeps hold of anything in it) |
 | W / S | tilt the gripper up / down |
 | A / D | turn the jaws a bit further, on top of your hand |
+| L | switch the torch on or off |
 | Q or Esc | quit; the arm holds its position |
 
 | Option | Does |
@@ -91,6 +93,16 @@ Click the video window, hold up your hand, and press SPACE. Nothing moves until 
 | `--camera 1` | another camera; on a Mac, camera 0 is sometimes a nearby iPhone |
 | `--serial PORT` | choose the USB port if it isn't found automatically |
 | `--ip 192.168.4.1` | use the arm's WiFi instead of USB |
+
+## Getting it precise
+
+- The arm's own weight makes it stop 2 cm or so short. When it holds still for half a second, it nudges itself the rest of the way. `python check.py move` shows how close it gets.
+- Use `--no-depth` when you don't need to reach in and out. Distance from the camera is the least exact thing a webcam measures.
+- Go slower (`--speed 0.4`) for careful work, and use good light with a plain background.
+- If the arm feels jumpy, lower `GAIN` in `roarm_hand/config.py`. If it lags, raise it.
+- If a fist doesn't shut the gripper, `python check.py camera` shows how your fist reads. `FIST` should be a bit above that.
+
+The torch is whatever is plugged into the arm's 12 V light port.
 
 ## Safety
 

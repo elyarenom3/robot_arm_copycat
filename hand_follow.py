@@ -9,7 +9,7 @@ import cv2
 from roarm_hand import config as cfg
 from roarm_hand.display import draw
 from roarm_hand.follower import HOMING, Follower
-from roarm_hand.hand import HandTracker, Mapper
+from roarm_hand.hand import HandTracker, Mapper, PeaceSwitch
 from roarm_hand.link import ArmError, HttpLink, SerialLink
 from roarm_hand.sim import SimLink
 
@@ -29,6 +29,7 @@ def open_camera(source):
 def run(link, cap, args):
     tracker = HandTracker()
     mapper = Mapper(args.facing_me, not args.no_depth)
+    peace = PeaceSwitch()
     follower = Follower(link, args.speed, args.gripper_only)
     follower.start()
     cv2.namedWindow(WINDOW)
@@ -51,6 +52,8 @@ def run(link, cap, args):
             hand = tracker.find(frame, now - start)
             if hand:
                 follower.set_target(mapper.target(hand))
+            if peace.update(bool(hand and hand.peace), now):
+                follower.toggle_light()
             fps = 0.9 * fps + 0.1 / max(now - last, 1e-3)
             last = now
             draw(frame, follower, hand, fps, args.gripper_only, args.facing_me)
@@ -62,6 +65,8 @@ def run(link, cap, args):
             elif key == ord(" "):
                 mapper.reset()
                 follower.toggle()
+            elif key == ord("l"):
+                follower.toggle_light()
             elif key == ord("h"):
                 follower.ask(HOMING)
             elif key in (ord("w"), ord("s")):

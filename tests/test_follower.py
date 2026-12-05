@@ -1,3 +1,4 @@
+import math
 import random
 
 import pytest
@@ -206,3 +207,42 @@ def test_pauses_if_the_motors_lose_power(follower, gripper_only):
     follower.link.received("Low operating voltage detected. The servo cannot operate properly.")
     run(follower, 0.1, GOAL)
     assert follower.state == PAUSED and "12 V" in follower.message
+
+
+def test_torch_works_even_when_paused(follower):
+    follower.toggle_light()
+    run(follower, 0.2)
+    assert follower.link.arm.light == 255 and moves(follower)[-1] == {"T": 114, "led": 255}
+    follower.toggle_light()
+    run(follower, 0.2)
+    assert follower.link.arm.light == 0
+    assert {c["T"] for c in moves(follower)} == {114}
+
+
+@pytest.mark.parametrize("stiction", [0.0, 0.01, 0.03])
+def test_makes_up_for_sag_without_rocking(follower, stiction, monkeypatch):
+    def error():
+        pose = arm_pose(follower)
+        return math.hypot(pose["r"] - GOAL["r"], pose["z"] - GOAL["z"])
+
+    follower.link.arm.sag = [-0.043, 0.011, 0.052, 0.002, 0.015, 0.0]      # measured on a real arm
+    follower.link.arm.stiction = stiction
+    follower.ask(FOLLOWING)
+    with monkeypatch.context() as off:
+        off.setattr(cfg, "SAG_LIMIT", 0)
+        run(follower, 6, GOAL)
+    uncorrected = error()
+    run(follower, 1, {**GOAL, "r": 330.0})
+    run(follower, 8, GOAL)
+    print(f"stiction {stiction}: {uncorrected:.1f} mm -> {error():.1f} mm")
+    assert error() < uncorrected * (0.25 if stiction < 0.02 else 0.8)       # very sticky joints can do less
+    before = list(follower.link.arm.joints)
+    run(follower, 10, GOAL)
+    assert follower.link.arm.joints == pytest.approx(before, abs=0.002)     # settled, not rocking
+
+
+def test_sag_correction_is_limited(follower):
+    follower.link.arm.sag = [0, 0, 0.4, 0, 0, 0]
+    follower.ask(FOLLOWING)
+    run(follower, 10, GOAL)
+    assert max(abs(t) for t in follower.trim) <= cfg.SAG_LIMIT

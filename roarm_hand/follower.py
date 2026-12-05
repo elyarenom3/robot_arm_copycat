@@ -1,11 +1,12 @@
 """Moves the arm smoothly toward a target that keeps changing."""
 
+import math
 import threading
 import time
 
 from . import config as cfg
 from .kinematics import HOME, points, pose_of, solve, tilt_at
-from .link import ArmError, grip_cmd, joints_cmd
+from .link import ArmError, grip_cmd, joints_cmd, light_cmd
 
 PAUSED, FOLLOWING, HOMING = "paused", "following", "going home"
 
@@ -97,7 +98,13 @@ class Follower(threading.Thread):
         self.offsets = {"tilt": 0.0, "roll": 0.0}   # added with the keys
         self.motion = None
         self.after_home = PAUSED
-        self.sent = None            # joint angles last sent
+        self.sent = None            # where the joints were last sent, without the correction for sag
+        self.out = None             # and with it
+        self.trim = [0.0] * 5       # the correction
+        self.way = [0] * 5          # which way each joint is being corrected; None once it's done
+        self.still = 0              # reports in a row with the arm holding still
+        self.was = None
+        self.light = self.light_now = False
         self.blocked_since = None
         self.next_poll = 0.0
         self.running = True
@@ -120,6 +127,9 @@ class Follower(threading.Thread):
     def toggle(self):
         self.ask(FOLLOWING if (self.request or self.state) == PAUSED else PAUSED)
 
+    def toggle_light(self):
+        self.light = not self.light
+
     def stop(self):
         self.running = False
         self.join(timeout=3)
@@ -136,12 +146,20 @@ class Follower(threading.Thread):
                 self.fail(str(e))
             last = now
             time.sleep(max(0.0, self.period - (time.monotonic() - now)))
+        if self.light_now:
+            try:
+                self.link.send(light_cmd(False))
+            except ArmError:
+                pass
 
     def fail(self, message):
         self.state, self.message = PAUSED, message
         print(f"[arm] {message}")
 
     def tick(self, now, dt):
+        if self.light != self.light_now:
+            self.light_now = self.light
+            self.link.send(light_cmd(self.light))
         with self.lock:
             request, self.request = self.request, None
         if request == PAUSED:
@@ -212,15 +230,39 @@ class Follower(threading.Thread):
             self.send(joints)
 
     def send(self, joints):
-        if self.sent and max(abs(a - b) for a, b in zip(joints, self.sent)) < 0.001:
+        out = [q + t for q, t in zip(joints, self.trim + [0.0])]
+        if self.out and max(abs(a - b) for a, b in zip(out, self.out)) < 0.001:
             return
-        self.link.send(grip_cmd(joints[5]) if self.gripper_only else joints_cmd(joints))
-        self.sent = list(joints)
+        self.link.send(grip_cmd(joints[5]) if self.gripper_only else joints_cmd(out))
+        self.sent, self.out = list(joints), out
+
+    def correct_sag(self):
+        """Called with each position report. Once the arm has settled, nudge each joint that stopped
+        short until it arrives, then leave it alone so it can't rock back and forth."""
+        sent, self.was = self.was, list(self.sent)
+        if not sent or max(abs(a - b) for a, b in zip(sent[:5], self.sent[:5])) > 0.02:
+            self.still, self.way = 0, [0] * 5
+            return
+        self.still += 1
+        if self.still < 2:
+            return
+        for i in range(5):
+            error = sent[i] - self.link.joints[i]       # where it was sent when it made the report
+            way = math.copysign(1, error)
+            if self.way[i] is None:
+                continue
+            if abs(error) < cfg.SAG_SLACK or self.way[i] == -way:
+                self.way[i] = None
+                continue
+            self.way[i] = way
+            self.trim[i] = clamp(self.trim[i] + 0.4 * error, -cfg.SAG_LIMIT, cfg.SAG_LIMIT)
 
     def check_blocked(self, now):
         """Pause if the arm isn't getting where it's sent. The gripper is exempt: it stops on objects."""
         if now >= self.next_poll:
             self.next_poll = now + 0.2
+            if self.sent and not self.gripper_only and self.link.joints:
+                self.correct_sag()      # with the report from last time; the next one takes a moment
             self.link.poll()
         self.link.check()
         if self.gripper_only or not self.sent:
@@ -235,5 +277,6 @@ class Follower(threading.Thread):
         elif now - self.blocked_since > cfg.BLOCKED_TIME:
             measured = self.link.read_joints()
             self.link.send(joints_cmd(measured[:5] + [self.sent[5]]))   # stop pushing
-            self.sent = None
+            self.sent = self.out = self.was = None
+            self.trim = [0.0] * 5
             raise ArmError("The arm seems blocked, so it's paused. Clear the way, then press SPACE.")

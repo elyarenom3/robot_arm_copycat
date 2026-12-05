@@ -19,6 +19,8 @@ class FakeArm:
         self.joints = list(joints)
         self.goal = list(joints)
         self.motors_on = True
+        self.light = 0
+        self.stiction = 0.0     # joints don't start moving for errors smaller than this
         self.sag = [0.0] * 6    # how far each joint stops from where it's sent
         self.stuck = set()      # joint numbers that refuse to move
         self.commands = []
@@ -32,6 +34,8 @@ class FakeArm:
             self.goal = [min(hi, max(lo, cmd[n])) for n, (lo, hi) in zip(NAMES, LIMITS)]
         elif cmd["T"] == 106:
             self.goal[5] = min(LIMITS[5][1], max(LIMITS[5][0], cmd["cmd"]))
+        elif cmd["T"] == 114:
+            self.light = cmd["led"]
         elif cmd["T"] == 105:
             pose = pose_of(self.joints)
             return json.dumps({"T": 1051, "x": pose["r"] * math.cos(pose["base"]),
@@ -45,8 +49,9 @@ class FakeArm:
         step = MAX_SPEED * (now - self.time)
         self.time = now
         for i, goal in enumerate(self.goal):
-            if i not in self.stuck:
-                self.joints[i] += min(step, max(-step, goal + self.sag[i] - self.joints[i]))
+            error = goal + self.sag[i] - self.joints[i]
+            if i not in self.stuck and abs(error) > self.stiction:
+                self.joints[i] += min(step, max(-step, error))
 
 
 class SimLink(Link):

@@ -39,6 +39,7 @@ class Hand:
     size: float         # palm size compared with the picture height; bigger is closer
     openness: float     # about 0.7-1.05 for a fist, 1.5-1.8 for an open hand
     lean: float = 0.0   # sideways tilt in the picture: 0 is upright, + is towards your right
+    peace: bool = False # a peace sign: first two fingers up, the other two curled in
 
 
 def measure(landmarks, world, aspect):
@@ -50,13 +51,16 @@ def measure(landmarks, world, aspect):
         a, b = world[i], world[j]
         return math.dist((a.x, a.y, a.z), (b.x, b.y, b.z))
 
+    palm = max(solid(0, 9), 1e-6)
+    fingers = [solid(0, tip) / palm for tip in FINGERTIPS]
     return Hand(
         points=[(p.x, p.y) for p in landmarks],
         x=sum(landmarks[i].x for i in PALM) / len(PALM),
         y=sum(landmarks[i].y for i in PALM) / len(PALM),
         # Palm length or width, whichever looks bigger, so tilting your hand matters less.
         size=max(flat(0, 9), flat(5, 17) / 0.75),
-        openness=sum(solid(0, tip) for tip in FINGERTIPS) / len(FINGERTIPS) / max(solid(0, 9), 1e-6),
+        openness=sum(fingers) / len(fingers),
+        peace=min(fingers[:2]) > 1.5 and max(fingers[2:]) < 1.3,
         lean=math.atan2((landmarks[9].x - landmarks[0].x) * aspect, landmarks[0].y - landmarks[9].y),
     )
 
@@ -101,6 +105,7 @@ class Mapper:
     def __init__(self, facing_me=False, use_depth=True):
         self.facing_me = facing_me
         self.use_depth = use_depth
+        self.fist = False
         self.reset()
 
     def reset(self):
@@ -125,10 +130,36 @@ class Mapper:
             "base": turn if self.facing_me else -turn,
             "r": mix(*cfg.REACH, scale(self.depth, -limit, limit)),
             "z": mix(*cfg.HEIGHT, 1 - v),
-            "grip": mix(cfg.GRIP_CLOSED, cfg.GRIP_OPEN, scale(hand.openness, cfg.FIST, cfg.OPEN)),
         }
+        if hand.openness <= cfg.FIST:
+            self.fist = True
+        elif hand.openness >= cfg.LET_GO and not hand.peace:
+            self.fist = False
+        if self.fist:
+            target["grip"] = cfg.GRIP_SQUEEZE
+        elif not hand.peace:        # a peace sign leaves the gripper as it is
+            target["grip"] = mix(cfg.GRIP_CLOSED, cfg.GRIP_OPEN, scale(hand.openness, cfg.FIST, cfg.OPEN))
         if abs(hand.lean) < 2:      # with the hand upside down, leave the jaws as they are
             roll = math.copysign(max(0.0, abs(hand.lean) - cfg.ROLL_SLACK) * cfg.ROLL_GAIN, hand.lean)
             roll = min(cfg.ROLL_LIMIT, max(-cfg.ROLL_LIMIT, roll))
             target["roll"] = -roll if self.facing_me else roll
         return target
+
+
+class PeaceSwitch:
+    """Says when to switch the torch: once each time a peace sign is held for a moment."""
+
+    def __init__(self):
+        self.start = self.last = None
+        self.done = False
+
+    def update(self, peace, now):
+        if peace:
+            self.start = now if self.start is None else self.start
+            self.last = now
+            if not self.done and now - self.start >= cfg.PEACE_TIME:
+                self.done = True
+                return True
+        elif self.start is not None and now - self.last > 0.3:     # shorter gaps are tracking glitches
+            self.start, self.done = None, False
+        return False

@@ -13,9 +13,11 @@ TILT = (0.6, 0.0)           # how far the gripper points down at the lowest and 
 # Gripper. The firmware accepts 1.08 (widest) to 3.14 (closed).
 GRIP_CLOSED = 3.14
 GRIP_OPEN = 1.30
+GRIP_SQUEEZE = 3.20         # where a fist sends it: slightly past closed, so the jaws press together
 
 # Reading your hand. "Openness" is about 0.7-1.05 for a fist and 1.5-1.8 for an open hand.
-FIST = 1.25                 # at or below this the gripper is fully closed
+FIST = 1.30                 # at or below this the gripper closes completely...
+LET_GO = FIST + 0.12        # ...and stays closed until your hand opens past this
 OPEN = 1.50                 # at or above this it is fully open
 FRAME_MARGIN = 0.15         # ignore the outer 15% of the picture, so you needn't reach its edges
 DEPTH_RATIO = 1.5           # your hand looking this many times bigger means full reach
@@ -30,6 +32,12 @@ GAIN = 5.0                  # how eagerly the arm chases your hand; lower is smo
 HOME_SPEED = 0.5            # fastest joint speed when moving to the home pose
 TILT_LIMIT = 0.8            # how far the W/S keys can tilt the gripper
 ROLL_LIMIT = 1.5            # how far the jaws can turn either way
+
+PEACE_TIME = 0.5            # hold a peace sign this long to switch the torch
+
+# The arm's weight makes it stop short of where it's sent. Once it's still, it's nudged the rest of the way.
+SAG_SLACK = 0.01            # close enough: about 4 mm at the gripper
+SAG_LIMIT = 0.1             # the most any joint is nudged; 0 turns this off
 
 # Safety.
 TARGET_TIMEOUT = 0.4        # hold still if there has been no hand in view for this long
