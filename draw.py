@@ -12,11 +12,17 @@ from roarm_hand.link import ArmError, SerialLink
 from roarm_hand.plotter import READY, Plotter
 from roarm_hand.sim import SimLink
 
+try:
+    from roarm_hand import mac
+except ImportError:
+    mac = None      # not a Mac, so OpenCV's own mouse and keyboard are used
+
 WINDOW = "Draw with the arm"
 (X0, X1), (Y0, Y1) = cfg.PAPER_X, cfg.PAPER_Y
 SCALE = 6                           # pixels per mm
 W, H = int((Y1 - Y0) * SCALE), int((X1 - X0) * SCALE)
 TOP, BOTTOM = 72, 30                # bars above and below the paper
+LIVE = 5                            # most pixels of smoothing while you're still drawing, so the ink stays put
 SHARP = 2                           # the picture has this many times more pixels, for sharp screens
 ENTER, SPACE, ESC = "\r", " ", "\x1b"
 TOUCH = ((200, -55), (200, 55), (270, 0))       # where the pen is lowered to find the paper
@@ -46,15 +52,6 @@ def stroke(frame, line, color, width):
 
 def write(frame, words, y, color, size=0.45):
     text(frame, words, 12 * SHARP, y * SHARP, color, size * SHARP)
-
-
-def pressed():
-    """Every key pressed since last time, so that a held key has no effect once it's let go."""
-    keys, key = [], cv2.waitKey(10)
-    while key != -1 and len(keys) < 50:
-        keys.append(chr(key & 0xFF).replace("\n", ENTER))
-        key = cv2.waitKey(1)
-    return keys
 
 
 class App:
@@ -237,7 +234,7 @@ class App:
             self.state, self.sheet = state, self.finished(lines)
         frame = self.sheet.copy()
         if self.drawing:
-            stroke(frame, self.curve(self.lines[-1]), INK, 4)
+            stroke(frame, smooth(self.lines[-1], min(LIVE, self.smoothness * SCALE)), INK, 4)
         if self.trace[-1]:
             stroke(frame, self.trace[-1], ARM, 2)
         if self.job and self.ready:
@@ -245,15 +242,29 @@ class App:
             cv2.circle(frame, (round(x * SHARP), round((y + TOP) * SHARP)), 8 * SHARP, ARM, 2 * SHARP, cv2.LINE_AA)
         return frame
 
+    def keys(self):
+        """Deal with the mouse, and return every key pressed since last time."""
+        if mac:
+            # This returns as soon as anything happens, so the long wait doesn't slow drawing down.
+            size = (W * SHARP, (TOP + H + BOTTOM) * SHARP)
+            keys = mac.events(WINDOW, size, self.mouse, 0.001 if self.job else 0.03)
+        else:
+            keys, key = [], cv2.waitKey(10)
+            while key != -1 and len(keys) < 50:
+                keys.append(chr(key & 0xFF))
+                key = cv2.waitKey(1)
+        return [key.replace("\n", ENTER) for key in keys]
+
     def run(self):
         cv2.namedWindow(WINDOW, cv2.WINDOW_NORMAL)
         cv2.resizeWindow(WINDOW, W, TOP + H + BOTTOM)
-        cv2.setMouseCallback(WINDOW, self.mouse)
+        if not mac:
+            cv2.setMouseCallback(WINDOW, self.mouse)
         try:
             while True:
                 self.work()
                 cv2.imshow(WINDOW, self.picture())
-                if not all([self.press(key) for key in pressed()]):
+                if not all([self.press(key) for key in self.keys()]):
                     break
                 if cv2.getWindowProperty(WINDOW, cv2.WND_PROP_VISIBLE) < 1:
                     break

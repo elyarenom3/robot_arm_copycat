@@ -157,6 +157,18 @@ def test_smoothing_removes_shake_but_keeps_the_shape():
     assert len(smooth([(5, 5)], 9)) == 2            # a dot
 
 
+def test_ink_stays_put_while_drawing():
+    """What's already on screen must not visibly shift as the line gets longer."""
+    t = np.arange(0, 2, 0.01)
+    cursor = np.stack([100 + 200 * t, 200 - 60 * np.cos(9 * t)], axis=1).round()
+    before = smooth(cursor[:100], draw.LIVE)
+    for n in range(101, len(cursor)):
+        after = smooth(cursor[:n], draw.LIVE, spacing=0.5)
+        shift = np.linalg.norm(before[:, None] - after[None], axis=2).min(axis=1)
+        assert shift.max() < 1.2
+        before = smooth(cursor[:n], draw.LIVE)
+
+
 def test_window(monkeypatch, clock):
     """The real main program, with a window that isn't really there."""
     frames, mouse = [], []
@@ -170,6 +182,7 @@ def test_window(monkeypatch, clock):
         elif step:
             return ord(step)
         return -1
+    monkeypatch.setattr(draw, "mac", None)
     monkeypatch.setattr(cv2, "namedWindow", lambda *a: None)
     monkeypatch.setattr(cv2, "resizeWindow", lambda *a: None)
     monkeypatch.setattr(cv2, "setMouseCallback", lambda name, f: mouse.append(f))

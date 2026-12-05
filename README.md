@@ -172,6 +172,7 @@ The torch is whatever is plugged into the arm's 12 V light port.
 | `roarm_hand/hand.py` | finds your hand and turns it into a target for the arm |
 | `roarm_hand/follower.py` | moves the arm smoothly towards the target |
 | `roarm_hand/plotter.py` | moves the pen over the paper |
+| `roarm_hand/mac.py` | reads the mouse quickly on a Mac |
 | `roarm_hand/kinematics.py` | works out the joint angles for a gripper position |
 | `roarm_hand/link.py` | talks to the arm over USB or WiFi |
 | `roarm_hand/sim.py` | the pretend arm |
