@@ -1,4 +1,6 @@
+import json
 import math
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -8,7 +10,7 @@ from roarm_hand.kinematics import points
 from roarm_hand.link import ArmError
 from roarm_hand.plotter import READY, Plotter, pace
 from roarm_hand.sim import FakeArm, SimLink
-from sticky import StickyArm
+from sticky import MEASURED, StickyArm
 
 PAPER = -60.0       # height of the gripper when the pen touches
 TOUCHES = [(200, -55, PAPER), (200, 55, PAPER), (270, 0, PAPER)]
@@ -94,6 +96,34 @@ def test_small_letters_keep_their_shape_on_a_sticky_arm(clock, arm, too_low):
     assert np.median(link.arm.force[-5000:]) < 1.5          # and it doesn't press harder and harder
     p.finish()
     assert link.arm.strength[0] == 16
+
+
+def test_draws_without_jolting_on_a_measured_arm(clock):
+    """A drawing someone made, on a pretend arm fitted to the log of their real one. Changing the push on the
+    joints suddenly made the real arm jolt, which zig-zagged the lines and broke them up."""
+    link = SimLink(StickyArm(PAPER, **MEASURED))
+    link.delay = 0.035
+    p = Plotter(link)
+    run(p.get_ready())
+    p.set_paper(TOUCHES)
+    run(p.practice())
+    link.arm.ink.clear()
+    changes, start = [], clock.now
+    for line in json.loads((Path(__file__).parent / "data" / "face.json").read_text()):
+        def look():
+            if p.down:
+                changes.append(max(abs(a - b) for a, b in zip(lead, p.lead)))
+            lead[:] = p.lead
+        lead = list(p.lead)
+        run(p.draw(line), look)
+    assert max(changes) < 0.01                      # radians per step: about half a degree
+    assert clock.now - start < 120
+    lines = json.loads((Path(__file__).parent / "data" / "face.json").read_text())
+    wanted = np.vstack([np.linspace(a, b, 10) for line in lines for a, b in zip(line, line[1:])])
+    ink = np.array(link.arm.ink)[::4]
+    off = np.linalg.norm(ink[:, None] - wanted[None], axis=2)
+    assert np.median(off.min(axis=1)) < 1.2 and np.percentile(off.min(axis=1), 95) < 3
+    assert np.percentile(off.min(axis=0), 95) < 2               # nothing missing
 
 
 def test_refuses_what_it_cannot_reach_before_moving(plotter):

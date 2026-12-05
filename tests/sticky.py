@@ -18,13 +18,17 @@ SPEED = 213.0       # push needed for each rad/s
 NM = np.array([0.003, 0.006, 0.003, 0.003, 0.003, 0.003])      # newton-metres per unit of push
 
 
+# Fitted to a real arm's log (the base was at strength 32): it matches the reported joints within 0.2-0.6 degrees.
+MEASURED = dict(friction=(130, 90, 60, 20, 25, 20), weight=(0, 120, 60, 0, 0, 0))
+
+
 class StickyArm(FakeArm):
-    def __init__(self, paper, friction=(100, 60, 45, 25, 25, 20), grip=0.35):
+    def __init__(self, paper, friction=(100, 60, 45, 25, 25, 20), grip=0.35, weight=(0, 31, 130, 11, 0, 0)):
         super().__init__()
         self.paper = paper                  # height of the gripper when the pen touches
         self.friction = friction
         self.grip = grip                    # how much the pen drags for how hard it's pressed
-        self.weight = (0, 31, 130, 11, 0, 0)
+        self.weight = weight
         self.strength = [16] * 6
         self.moving = [False] * 6
         self.ink, self.force = [], []

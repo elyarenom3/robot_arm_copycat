@@ -58,6 +58,7 @@ class Plotter:
         self.lag = [[0.0, 0.0] for _ in range(5)]   # learned for each joint, moving down and up
         self.way = [0] * 5
         self.turn = self.target[:5]                 # the furthest each joint has gone that way
+        self.slew = 0.5                             # how fast the extra push may change (rad/s)
         self.lead = [0.0] * 5                       # what's being added now
         self.history = deque(maxlen=50)
         self.heard = time.monotonic()
@@ -97,7 +98,7 @@ class Plotter:
                 self.way[i] = 1 - self.way[i]
             if change > 0 or change < -TURN:
                 self.turn[i] = joints[i]
-            self.lead[i] += clamp(self.lag[i][self.way[i]] - self.lead[i], -0.5 * PERIOD, 0.5 * PERIOD)
+            self.lead[i] += clamp(self.lag[i][self.way[i]] - self.lead[i], -self.slew * PERIOD, self.slew * PERIOD)
         self.target = list(joints)
         self.history.append((now, self.target, list(self.way)))
         sent = [q + d for q, d in zip(joints, self.lead + [0.0])]
@@ -242,10 +243,13 @@ class Plotter:
         found = self.position()[2] - self.height(x, y, -self.press / 2)
         self.paper_shift = clamp(self.paper_shift + clamp(found / 2, -2, 2), *self.shifts)
         self.down = True
+        # Changing the push suddenly jolts the pen, so on the paper it changes slowly.
+        self.slew = cfg.PEN_SLEW
         try:
             yield from self.trace(line)
         finally:
             self.down = False
+            self.slew = 0.5
         x, y, _ = self.end()
         yield from self.to(x, y, self.height(x, y, 3), cfg.PEN_SPEED, learn=())
         yield from self.to(x, y, self.height(x, y, cfg.PEN_LIFT))
@@ -270,7 +274,7 @@ class Plotter:
                     turn[k] = v
             for _ in range(round(cfg.PEN_WAIT / PERIOD)):
                 goal = np.array([self.drag[k][way[k]] for k in (0, 1)])
-                aim += np.clip(goal - aim, -40 * PERIOD, 40 * PERIOD)
+                aim += np.clip(goal - aim, -cfg.AIM_SLEW * PERIOD, cfg.AIM_SLEW * PERIOD)
                 self.step(self.joints(x + aim[0], y + aim[1], z) or self.joints(x, y, z))
                 past.append((time.monotonic(), (x, y), tuple(way)))
                 yield

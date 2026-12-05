@@ -184,7 +184,8 @@ class App:
         if p.log:
             lines = [[self.to_paper(*point) for point in self.curve(line)] for line in self.lines]
             LOG.write_text(json.dumps({"paper": p.paper, "shift": p.paper_shift, "press": p.press, "lag": p.lag,
-                                       "drag": p.drag, "lines": lines, "steps": p.log}))
+                                       "drag": p.drag, "error": self.error, "arm said": p.link.heard,
+                                       "lines": lines, "steps": p.log}))
 
     def stop(self):
         if self.job:

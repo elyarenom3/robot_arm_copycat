@@ -134,7 +134,7 @@ Add `--facing-me` if the arm faces you.
 
 For neat lines, the pen should only just touch the paper. A pen pressed hard is too much for the base to drag sideways, and small letters collapse into single lines. If that happens, press `-` a few times, use a softer felt-tip, and write bigger.
 
-What the arm did is saved in `last_drawing.json` when you quit, which helps to find out what went wrong.
+What the arm did, and anything it reported, is saved in `last_drawing.json` when you quit, which helps to find out what went wrong.
 
 ## Getting it precise
 
@@ -161,6 +161,7 @@ The torch is whatever is plugged into the arm's 12 V light port.
 | "The arm didn't answer over USB" | turn on the 12 V power, then try the arm's other USB-C port; only one controls it |
 | "The arm's motors have no 12 V power" or "are switched off" | check the 12 V plug and switch, then restart the arm as in step 4 above |
 | "Couldn't open /dev/..." | close other programs using the arm |
+| The USB disconnects partway through | plug the arm straight into the laptop, not through a hub or dock, with a short data cable, and check the 12 V supply is the arm's own |
 | The gripper doesn't fully open or close | run `python check.py camera` and use the numbers it suggests |
 | The arm moves the opposite way to you | add `--facing-me`, or take it off |
 | Lines starting with `I0000`, `W0000`, `E0000` or `INFO` | nothing, MediaPipe prints these when it starts |

@@ -72,6 +72,7 @@ class Link:
         self.joints_time = 0.0
         self.report = ""
         self.warning, self.warning_time = "", 0.0
+        self.heard = []             # everything else the arm said, with when, for the drawing log
 
     def received(self, text):
         for sign, meaning in WARNINGS.items():
@@ -80,6 +81,8 @@ class Link:
         joints = parse_joints(text)
         if joints:
             self.joints, self.joints_time, self.report = joints, time.monotonic(), text
+        elif text.strip() and len(self.heard) < 1000:
+            self.heard.append((round(time.monotonic(), 3), text.strip()[:200]))
 
     def check(self):
         """Raise an error if the arm has complained in the last two seconds."""
