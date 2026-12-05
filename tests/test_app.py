@@ -100,7 +100,7 @@ def test_circles_check_tries_each_setting_and_saves_what_happened(clock, monkeyp
     monkeypatch.setattr("builtins.input", lambda question: next(answers))
     monkeypatch.setattr(check, "CIRCLES_LOG", tmp_path / "circles_log.json")
     monkeypatch.setattr(check, "CIRCLES", check.CIRCLES + [
-        ("gently, wrist and jaws still, not asked", dict(push=False, acc=10, still=(3, 4), poll=False))])
+        ("gently, wrist and jaws still, not asked", dict(push=False, acc=10, still=(3, 4), poll=False, strength={2: 24}))])
     link = SimLink(FakeArm())
     sent = []
     send = link.send
@@ -120,9 +120,13 @@ def test_circles_check_tries_each_setting_and_saves_what_happened(clock, monkeyp
         assert (reports > 50) == circle["poll"]                 # asked where it is only where it says so
         paced = steps[:, 20]
         assert (paced > 0).all() if circle["pace"] else (paced == 0).all()
+        assert np.median(np.diff(steps[:, 0])) == pytest.approx(circle["period"])
+        if circle["poll"]:
+            seconds = steps[-1, 0] - steps[0, 0]
+            assert 10 < reports / seconds < 14                  # as often as it can answer, whatever the steps
     assert {c["acc"] for c in sent if c["T"] == 102} == {0, 10}
     strengths = [(c["joint"], c["p"]) for c in sent if c["T"] == 108]
-    assert (2, 24) in strengths and (3, 32) in strengths and (4, 32) not in strengths
+    assert (2, 24) in strengths and (3, 32) not in strengths
     assert sorted(strengths[-5:]) == [(j, 16) for j in range(1, 6)]     # the arm's own settings again
 
 

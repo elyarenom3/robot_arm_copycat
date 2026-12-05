@@ -118,7 +118,7 @@ class Plotter:
         self.log.append([round(v, 4) for v in (now, *joints, *sent, self.link.joints_time, *self.link.joints, spd)])
         self.ticks += 1
         if self.polling:
-            if self.ticks % 2 == 0:
+            if self.ticks % max(1, round(0.08 / PERIOD)) == 0:      # it can only answer about this often
                 self.link.poll()
             self.link.check()
             self.learn(now, learn)
