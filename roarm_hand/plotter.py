@@ -22,6 +22,7 @@ from .kinematics import points, solve
 from .link import ArmError, joints_cmd, strength_cmd
 
 PERIOD = 0.04
+STEPS = 4096 / (2 * math.pi)    # motor steps in a radian
 TURN = 0.001        # a joint has changed direction once it's this far back (radians)
 READY = (sum(cfg.PAPER_X) / 2, 0.0, 15.0)   # above the middle of the paper, with room to put a pen in
 DOWN = math.pi / 2
@@ -61,6 +62,10 @@ class Plotter:
         self.slew = 0.5                             # how fast the extra push may change (rad/s)
         self.acc = cfg.PEN_ACC
         self.polling = True                         # ask the arm where it is every other step
+        # Given a speed, the motors move under their own speed control instead of jumping to each step and
+        # sticking. pace is how much faster than needed they may go; 0 means as fast as they can.
+        self.pace = 0.0
+        self.sent = None
         self.lead = [0.0] * 5                       # what's being added now
         self.history = deque(maxlen=50)
         self.heard = time.monotonic()
@@ -104,8 +109,13 @@ class Plotter:
         self.target = list(joints)
         self.history.append((now, self.target, list(self.way)))
         sent = [q + d for q, d in zip(joints, self.lead + [0.0])]
-        self.link.send(joints_cmd(sent, self.acc))
-        self.log.append([round(v, 4) for v in (now, *joints, *sent, self.link.joints_time, *self.link.joints)])
+        spd = 0
+        if self.pace and self.sent:
+            fastest = max(abs(a - b) for a, b in zip(sent, self.sent)) / PERIOD
+            spd = min(3000, max(20, round(fastest * STEPS * self.pace)))
+        self.sent = sent
+        self.link.send(joints_cmd(sent, self.acc, spd))
+        self.log.append([round(v, 4) for v in (now, *joints, *sent, self.link.joints_time, *self.link.joints, spd)])
         self.ticks += 1
         if self.polling:
             if self.ticks % 2 == 0:

@@ -39,22 +39,23 @@ SLOW_LOG = Path(__file__).with_name("slow_log.json")
 STEPS = 4096 / (2 * math.pi)    # motor steps in a radian
 SLOW = 3.0                      # seconds for each move in check_slow
 
-# Each circle changes one thing from the first, so whichever looks smoother shows what causes the jitter.
-# A first round showed that neither the extra push, the base's strength, nor gentler starts and stops (acc)
-# made any circle smooth.
-#   push    the extra push to beat friction, learned during a first lap
-#   base    the base motor's strength: its push for how far off it is. 16 is the arm's own setting
-#   strong  joints whose motor is made twice as strong (1 base, 2 shoulder, 3 elbow, 4 wrist, 5 jaws' turning)
-#   still   joints held where they are (0 base ... 3 wrist, 4 jaws' turning)
-#   poll    ask the arm where it is while moving, 12.5 times a second
-#   acc     how gently the motors start and stop: 0 is as hard as they can, 10 is 1000 steps/s²
-USUAL = dict(push=False, base=cfg.BASE_STRENGTH, strong=(), still=(), poll=True, acc=0)
+# Each circle changes one thing from the first, so whichever looks smoother shows what fixes the jitter.
+# Earlier rounds showed it isn't the extra push, the base's strength, gentler starts and stops, the wrist or
+# the jaws, or asking where the arm is. It's the shoulder and elbow sticking and jumping when sent small steps.
+#   push      the extra push to beat friction, learned during a first lap
+#   base      the base motor's strength: its push for how far off it is. 16 is the arm's own setting
+#   strength  other motors' strengths (2 shoulder, 3 elbow, 4 wrist, 5 jaws' turning), 16 if not given
+#   pace      give each step a speed, this much faster than needed, so the motors' own speed control moves them
+#   still     joints held where they are (0 base ... 3 wrist, 4 jaws' turning)
+#   poll      ask the arm where it is while moving, 12.5 times a second
+#   acc       how gently the motors start and stop: 0 is as hard as they can, 10 is 1000 steps/s²
+USUAL = dict(push=True, base=cfg.BASE_STRENGTH, strength={}, pace=0.0, still=(), poll=True, acc=0)
 CIRCLES = [
-    ("as before", {}),
-    ("the jaws don't turn", dict(still=(4,))),
-    ("the wrist doesn't bend (the pen tilts a little)", dict(still=(3,))),
-    ("the wrist and the jaws' turning motors twice as strong", dict(strong=(4, 5))),
-    ("the arm isn't asked where it is during the circle", dict(poll=False)),
+    ("as drawing does now", {}),
+    ("the motors pace each step themselves", dict(pace=1.5)),
+    ("shoulder and elbow half as strong again", dict(strength={2: 24, 3: 24})),
+    ("shoulder and elbow twice as strong", dict(strength={2: 32, 3: 32})),
+    ("both: paced, and shoulder and elbow twice as strong", dict(pace=1.5, strength={2: 32, 3: 32})),
 ]
 
 
@@ -200,7 +201,8 @@ def check_move(link, args):
 def check_circles(link, args):
     print(f"The arm will go above the middle of the paper and draw {len(CIRCLES)} circles in the air, 6 cm across.\n"
           "A pen can stay in the jaws: it stays well above the paper. Watch the jaws closely and note\n"
-          "which numbers jitter less than the first. Ctrl+C stops it.")
+          "which numbers jitter less than the first. Where a circle goes round twice, watch the second\n"
+          "time round: the first is for learning. Ctrl+C stops it.")
     confirm("Ready?")
     p = Plotter(link)
     log, (x, y, z) = [], READY
@@ -214,8 +216,8 @@ def check_circles(link, args):
             print(f"\n{number}. {name}" + (" (it learns during the first lap)" if s["push"] else ""))
             link.send(strength_cmd(1, s["base"]))
             for joint in (2, 3, 4, 5):
-                link.send(strength_cmd(joint, 32 if joint in s["strong"] else 16))
-            p.acc = s["acc"]
+                link.send(strength_cmd(joint, s["strength"].get(joint, 16)))
+            p.acc, p.pace = s["acc"], s["pace"]
             for _ in p.to(x + 30, y, z, learn=()):
                 pass
             p.lag = [[0.0, 0.0] for _ in range(5)]     # start each circle without any extra push
@@ -231,7 +233,7 @@ def check_circles(link, args):
                 p.step([here[i] if i in s["still"] else q for i, q in enumerate(joints)], ALL if s["push"] else ())
             p.polling = True
             log.append({"name": name, **s, "steps": p.log[start:]})
-        p.acc = 0
+        p.acc, p.pace = 0, 0.0
         for _ in p.to(x, y, z, learn=()):
             pass
     except ArmError as e:
