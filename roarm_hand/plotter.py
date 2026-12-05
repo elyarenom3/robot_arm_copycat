@@ -62,6 +62,15 @@ def pace(path, speed, accel=100.0, bend=None):
     return np.array(out)
 
 
+def off_segment(point, a, b=None):
+    """How far a point is from the straight line between a and b."""
+    if b is None:
+        return math.dist(point, a)
+    ab, ap = b - a, np.asarray(point) - a
+    t = clamp(float(np.dot(ap, ab)) / max(float(np.dot(ab, ab)), 1e-12), 0.0, 1.0)
+    return math.dist(point, a + t * ab)
+
+
 class Plotter:
     """Every movement is a generator that does one small step at a time, so the window stays alive."""
 
@@ -167,9 +176,9 @@ class Plotter:
                 lag = self.lag[i][way[i]] + 0.2 * errors[i]
                 self.lag[i][way[i]] = clamp(lag, -cfg.SAG_LIMIT, cfg.SAG_LIMIT)
 
-    def along(self, path, speed, learn=ALL):
+    def along(self, path, speed, learn=ALL, accel=100.0):
         """Move through a list of points. Nothing moves unless all of them can be reached."""
-        steps = [self.joints(*p) for p in pace(path, speed)]
+        steps = [self.joints(*p) for p in pace(path, speed, accel)]
         if None in steps:
             raise ArmError("That's out of the arm's reach.")
         if max(abs(a - b) for a, b in zip(steps[0], self.target)) > 0.1:
@@ -178,10 +187,12 @@ class Plotter:
             self.step(joints, learn)
             yield
 
-    def to(self, x, y, z, speed=cfg.TRAVEL_SPEED, learn=ALL):
-        """Straight line from wherever the last move ended. Near the paper, use learn=(): otherwise the
-        arm takes the paper for friction and learns to push harder."""
-        yield from self.along([self.end(), (x, y, z)], speed, learn)
+    def to(self, x, y, z, speed=None, learn=ALL, accel=None):
+        """Straight line from wherever the last move ended, at travel speed unless told. Near the paper, use
+        learn=(): otherwise the arm takes the paper for friction and learns to push harder."""
+        if accel is None:
+            accel = cfg.TRAVEL_ACCEL if speed is None else cfg.PEN_ACCEL
+        yield from self.along([self.end(), (x, y, z)], speed or cfg.TRAVEL_SPEED, learn, accel)
 
     def end(self):
         r, z = points(self.target)[2]
@@ -264,7 +275,8 @@ class Plotter:
         before_y = clamp(2 * y - ahead[1], *cfg.PAPER_Y)
         yield from self.to(before_x, before_y, self.height(before_x, before_y, cfg.PEN_LIFT))
         yield from self.to(x, y, self.height(x, y, cfg.PEN_LIFT), cfg.PEN_SPEED)
-        yield from self.to(x, y, self.height(x, y, 3), cfg.LAND_SPEED)
+        # Down quickly, then only the last few mm slowly, so it lands gently.
+        yield from self.to(x, y, self.height(x, y, 3), cfg.PEN_SPEED, accel=cfg.AIR_ACCEL)
         yield from self.to(x, y, self.height(x, y, -self.press), cfg.LAND_SPEED, learn=())
         # The pen stops at the paper, which shows how high it really is. Aim to press half as deep as allowed.
         yield from self.hold(0.25)
@@ -279,12 +291,11 @@ class Plotter:
             self.down = False
             self.slew = 0.5
         x, y, _ = self.end()
-        yield from self.to(x, y, self.height(x, y, 3), cfg.LAND_SPEED, learn=())
-        yield from self.to(x, y, self.height(x, y, cfg.PEN_LIFT))
+        yield from self.to(x, y, self.height(x, y, cfg.PEN_LIFT), cfg.PEN_SPEED, learn=(), accel=cfg.AIR_ACCEL)
 
     def trace(self, line):
         """Follow a line with the pen on the paper."""
-        path = pace([(x, y, self.height(x, y, -self.press)) for x, y in line], cfg.PEN_SPEED, bend=cfg.PEN_BEND)
+        path = pace([(x, y, self.height(x, y, -self.press)) for x, y in line], cfg.PEN_SPEED, cfg.PEN_ACCEL, cfg.PEN_BEND)
         if None in [self.joints(*p) for p in path]:
             raise ArmError("That's out of the arm's reach.")
         ahead = next((q for q in line if math.dist(q, line[0]) > 1.5), line[-1])
@@ -293,7 +304,8 @@ class Plotter:
         aim = np.zeros(2)                   # what's being added now
         past = deque(maxlen=50)
         heard, off = self.link.joints_time, 0.0
-        for x, y, z in path:
+        flat = path[:, :2]
+        for i, (x, y, z) in enumerate(path):
             for k, v in enumerate((x, y)):
                 change = (v - turn[k]) * (1 if way[k] else -1)
                 if change < -0.15:
@@ -304,14 +316,17 @@ class Plotter:
                 goal = np.array([self.drag[k][way[k]] for k in (0, 1)])
                 aim += np.clip(goal - aim, -cfg.AIM_SLEW * PERIOD, cfg.AIM_SLEW * PERIOD)
                 self.step(self.joints(x + aim[0], y + aim[1], z) or self.joints(x, y, z))
-                past.append((time.monotonic(), (x, y), tuple(way)))
+                past.append((time.monotonic(), (x, y), tuple(way), i))
                 yield
                 if self.link.joints_time > heard:
                     heard = self.link.joints_time
                     seen = [p for p in past if p[0] <= heard - cfg.REPORT_DELAY][-3:]
                     if len(seen) == 3:
-                        miss = [a - b for a, b in zip(seen[-1][1], self.position())]
-                        off = math.hypot(*miss)
+                        here = self.position()[:2]
+                        miss = [a - b for a, b in zip(seen[-1][1], here)]
+                        # Up to a step behind is still on the line, so it doesn't stop to wait; the end it must reach.
+                        j = seen[-1][3]
+                        off = math.hypot(*miss) if i == len(path) - 1 else off_segment(here, *flat[max(0, j - 1):j + 1])
                         for k in (0, 1):
                             if all(p[2][k] == way[k] for p in seen):    # only while it keeps going the same way
                                 # Chasing the last half mm would make it stick, jump and wobble.

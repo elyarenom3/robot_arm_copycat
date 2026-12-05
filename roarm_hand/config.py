@@ -44,15 +44,18 @@ TARGET_TIMEOUT = 0.4        # hold still if there has been no hand in view for t
 BLOCKED_ERROR = 0.5         # pause if a joint is this far from where it was sent...
 BLOCKED_TIME = 0.5          # ...for this long
 
-# Drawing with a pen (draw.py). The paper is a 150 x 100 mm area in front of the arm.
+# Drawing with a pen (draw.py).
 # A5 paper, 21 by 14.8 cm. The far corners are as far as the arm reaches with a 9 cm pen pointing down.
 PAPER_X = (120.0, 268.0)    # its nearest and furthest edge from the middle of the arm's base
 PAPER_Y = (-105.0, 105.0)   # its right and left edge, as the arm sees it
 SMOOTHNESS = 1.5            # takes the shake out of your lines; more is smoother but rounds corners (mm)
-PEN_SPEED = 30.0            # mm/s while drawing. Slower is jerkier: the motors stick and slip...
+PEN_SPEED = 50.0            # mm/s while drawing. Slower is jerkier: the motors stick and slip...
 PEN_BEND = 150.0            # ...but it slows for tight curves, to keep this sideways acceleration (mm/s²)
-LAND_SPEED = 15.0           # mm/s lowering the pen onto the paper and lifting it off
-TRAVEL_SPEED = 60.0         # mm/s with the pen lifted
+PEN_ACCEL = 200.0           # how quickly it gets up to speed (mm/s²)
+AIR_ACCEL = 300.0           # the same for lowering the pen to just above the paper and lifting it off
+LAND_SPEED = 15.0           # mm/s for the last few mm down onto the paper
+TRAVEL_SPEED = 60.0         # mm/s with the pen lifted between lines. Faster made drawings worse...
+TRAVEL_ACCEL = 100.0        # ...and so did getting up to speed more quickly (mm/s²)
 PEN_LIFT = 10.0             # how high the pen is lifted between lines
 PEN_PRESS = 2.0             # how far below the paper the pen aims; the arm gives, so this presses lightly
 MAX_PRESS = 6.0             # the most the - and + keys can set that to

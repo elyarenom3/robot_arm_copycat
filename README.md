@@ -116,7 +116,7 @@ The first time you press ENTER, the window takes you through the set-up:
 2. Tape your paper down with its middle under the jaws and a long side facing the arm. The drawing is A5 size, 21 cm wide and 14.8 cm deep, so A5 paper fits it exactly; A4 works too.
 3. Hold a pen between the jaws, pointing straight down, and the jaws close on it slowly. A felt-tip is best, as it needs little pressure. It should stick out 3 to 9 cm.
 4. At three places, lower the pen with S until it just touches the paper.
-5. The arm practises circles in the air for about 15 seconds, to learn how far its joints stop short.
+5. The arm practises circles in the air for about 10 seconds, to learn how far its joints stop short.
 
 After that it draws. Lines you add later are drawn on the same paper without another set-up.
 
@@ -136,7 +136,7 @@ For neat lines, the pen should only just touch the paper. A pen pressed hard is 
 
 What the arm did, and anything it reported, is saved in `last_drawing.json` when you quit, which helps to find out what went wrong.
 
-Lines are drawn at 3 cm a second, slowing down only for tight curves: the motors stick and slip when they move slowly, which shakes the pen. `PEN_SPEED` and `PEN_BEND` in `roarm_hand/config.py` set this.
+Lines are drawn at 5 cm a second, slowing down only for tight curves: the motors stick and slip when they move slowly, which shakes the pen. The pen goes down quickly to just above the paper, then lands slowly. `PEN_SPEED` and `PEN_BEND` in `roarm_hand/config.py` set this; faster than 5 cm a second hardly saves any time, as most of it goes on moving between lines.
 
 If the arm jitters or jerks, even in the air, run `python check.py circles`. The arm draws three circles in the air, well above the paper, at different speeds, and asks which jittered less. What happened is saved in `circles_log.json`.
 

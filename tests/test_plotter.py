@@ -102,8 +102,8 @@ def test_small_letters_keep_their_shape_on_a_sticky_arm(clock, arm, too_low):
         run(p.draw(letter))
     wanted, ink = np.vstack(letters), np.array(link.arm.ink)[::5]
     off = np.linalg.norm(ink[:, None] - wanted[None], axis=2)
-    # Drawing at 15 mm/s rather than 30 got these to under 1.2 mm, but a real arm shook at that speed.
-    assert np.median(off.min(axis=1)) < 1.4 and np.percentile(off.min(axis=1), 95) < 3
+    # Drawing at 15 mm/s rather than 50 got these to under 1.2 and 3 mm, but a real arm shook at that speed.
+    assert np.median(off.min(axis=1)) < 1.4 and np.percentile(off.min(axis=1), 95) < 3.3
     assert np.percentile(off.min(axis=0), 95) < 2.5         # nothing missing
     assert np.median(link.arm.force[-5000:]) < 1.5          # and it doesn't press harder and harder
     p.finish()
@@ -135,7 +135,7 @@ def test_draws_without_jolting_on_a_measured_arm(clock):
     ink = np.array(link.arm.ink)[::4]
     off = np.linalg.norm(ink[:, None] - wanted[None], axis=2)
     assert np.median(off.min(axis=1)) < 1.2 and np.percentile(off.min(axis=1), 95) < 3
-    assert np.percentile(off.min(axis=0), 95) < 2               # nothing missing
+    assert np.percentile(off.min(axis=0), 95) < 2.3             # nothing missing: 2 at 30 mm/s rather than 50
 
 
 def test_refuses_what_it_cannot_reach_before_moving(plotter):

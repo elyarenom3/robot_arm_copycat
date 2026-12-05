@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import math
 import time
 
 import cv2
@@ -114,7 +115,8 @@ def test_circles_check_tries_each_setting_and_saves_what_happened(clock, monkeyp
     for circle in saved["circles"]:
         steps = np.array(circle["steps"])
         laps = 2 if circle["push"] else 1
-        assert len(steps) > 3.5 / circle["speed"] * laps / PERIOD      # each lap takes 4 s at the usual speed
+        lap = 2 * math.pi * 30 / (cfg.PEN_SPEED * 1.5 * circle["speed"])          # seconds
+        assert len(steps) > 0.9 * lap * laps / PERIOD
         extra = np.abs(steps[:, 1:6] - steps[:, 7:12]).max()
         assert (extra > 0) == circle["push"]                    # the extra push only where it says so
         moved = np.ptp(steps[:, 7:12], axis=0) > 0.05
