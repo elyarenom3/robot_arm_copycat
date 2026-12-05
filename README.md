@@ -12,6 +12,8 @@ Steer a Waveshare RoArm-M3 robot arm with your hand, using a webcam. [MediaPipe]
 | moves towards / away from the camera | reaches out / pulls back |
 | leaves the picture | holds still |
 
+It can also [draw with a pen](#draw-with-a-pen): you draw or write in a window, and the arm copies it onto paper.
+
 ## Set up
 
 ```bash
@@ -94,6 +96,41 @@ Click the video window, hold up your hand, and press SPACE. Nothing moves until 
 | `--serial PORT` | choose the USB port if it isn't found automatically |
 | `--ip 192.168.4.1` | use the arm's WiFi instead of USB |
 
+## Draw with a pen
+
+Try it with the pretend arm first. Draw or write in the window with the mouse or trackpad, then press ENTER. The blue line is where the arm goes.
+
+```bash
+python draw.py --dry-run
+```
+
+Then with the real arm, connected by USB. Do the checks above first.
+
+```bash
+python draw.py
+```
+
+The first time you press ENTER, the window takes you through the set-up:
+
+1. The arm moves to a spot in front of it and opens its jaws.
+2. Tape your paper down with its middle under the jaws. The drawing will be 15 cm wide and 10 cm deep.
+3. Hold a pen between the jaws, pointing straight down, and the jaws close on it slowly. A felt-tip is best, as it needs little pressure. It should stick out 3 to 9 cm.
+4. At three places, lower the pen with S until it just touches the paper.
+5. The arm practises circles in the air for about 20 seconds, to learn how far its joints stop short.
+
+After that it draws. Lines you add later are drawn on the same paper without another set-up.
+
+| Key | Does |
+| --- | --- |
+| ENTER | draw it on paper, or go on to the next step |
+| SPACE | stop and lift the pen |
+| U / C | undo the last line / clear everything |
+| - / + | press lighter / harder |
+| P | change the pen or paper, which repeats the set-up |
+| Q or Esc | lift the pen and quit |
+
+Add `--facing-me` if the arm faces you. If the drawing looks shaky, lower `PEN_SPEED` in `roarm_hand/config.py`.
+
 ## Getting it precise
 
 - The arm's own weight makes it stop 2 cm or so short. When it holds still for half a second, it nudges itself the rest of the way. `python check.py move` shows how close it gets.
@@ -106,7 +143,7 @@ The torch is whatever is plugged into the arm's 12 V light port.
 
 ## Safety
 
-- The arm only goes where it can reach, at limited speed, and the gripper stays about 5 cm above the surface the arm stands on. To pick up flatter things, lower `HEIGHT` in `roarm_hand/config.py`.
+- The arm only goes where it can reach, at limited speed, and the gripper stays about 5 cm above the surface the arm stands on, except when drawing. To pick up flatter things, lower `HEIGHT` in `roarm_hand/config.py`.
 - It doesn't know about objects, walls or people. Keep half a metre clear around it, and keep your face and other hand away.
 - If something blocks it, it pauses itself, but it can push hard for a moment first.
 - To stop it, press SPACE with the video window in front, or turn off its power. Without power the arm drops, so support it.
@@ -128,10 +165,12 @@ The torch is whatever is plugged into the arm's 12 V light port.
 | File | Does |
 | --- | --- |
 | `hand_follow.py` | the main program |
+| `draw.py` | the drawing window |
 | `check.py` | the step-by-step checks above |
 | `roarm_hand/config.py` | settings: workspace, speeds, gripper and hand thresholds |
 | `roarm_hand/hand.py` | finds your hand and turns it into a target for the arm |
 | `roarm_hand/follower.py` | moves the arm smoothly towards the target |
+| `roarm_hand/plotter.py` | moves the pen over the paper |
 | `roarm_hand/kinematics.py` | works out the joint angles for a gripper position |
 | `roarm_hand/link.py` | talks to the arm over USB or WiFi |
 | `roarm_hand/sim.py` | the pretend arm |

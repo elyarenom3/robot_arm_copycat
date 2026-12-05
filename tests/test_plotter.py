@@ -1,0 +1,125 @@
+import math
+
+import numpy as np
+import pytest
+
+from roarm_hand import config as cfg
+from roarm_hand.kinematics import points
+from roarm_hand.link import ArmError
+from roarm_hand.plotter import READY, Plotter, pace
+from roarm_hand.sim import FakeArm, SimLink
+
+PAPER = -60.0       # height of the gripper when the pen touches
+TOUCHES = [(200, -55, PAPER), (200, 55, PAPER), (270, 0, PAPER)]
+
+
+def realistic_arm():
+    """Sags and sticks about as much as a real one was measured to."""
+    arm = FakeArm()
+    arm.sag = [-0.010, 0.011, 0.045, 0.004, 0.0, 0.0]
+    arm.friction = [0.015, 0.011, 0.011, 0.015, 0.015, 0.0]
+    return arm
+
+
+def tip(arm):
+    r, z = points(arm.joints)[2]
+    return np.array([r * math.cos(arm.joints[0]), r * math.sin(arm.joints[0]), z])
+
+
+def run(job, look=lambda: None):
+    for _ in job:
+        look()
+
+
+@pytest.fixture
+def plotter(clock):
+    link = SimLink(realistic_arm())
+    link.delay = cfg.REPORT_DELAY
+    p = Plotter(link)
+    run(p.get_ready())
+    p.set_paper(TOUCHES)
+    return p
+
+
+def test_pace_is_smooth_and_hits_both_ends():
+    steps = pace([(0, 0), (50, 0), (50, 50)], 20)
+    speeds = np.linalg.norm(np.diff(steps, axis=0), axis=1) / 0.04
+    assert tuple(steps[0]) == (0, 0) and tuple(steps[-1]) == (50, 50)
+    assert speeds.max() <= 20.1
+    corner = np.argmin(np.linalg.norm(steps - (50, 0), axis=1))
+    assert speeds[corner - 1] < 10
+    assert len(pace([(1, 1), (1, 1)], 20)) == 1
+
+
+def test_draws_accurately_despite_sag_and_friction(plotter):
+    arm = plotter.link.arm
+    heights = []
+    run(plotter.practice(), lambda: heights.append(tip(arm)[2] - PAPER))
+    assert min(heights) > 1                     # practising never marks the paper
+    circle = [(235 + 30 * math.cos(a), 30 * math.sin(a)) for a in np.linspace(0, 2 * math.pi, 100)]
+    ink = []
+    run(plotter.draw(circle), lambda: ink.append(tip(arm)))
+    ink = np.array([t for t in ink if t[2] <= PAPER])
+    off = np.abs(np.linalg.norm(ink[:, :2] - (235, 0), axis=1) - 30)
+    assert np.percentile(off, 95) < 1.5
+    around = np.unwrap(np.arctan2(ink[:, 1], ink[:, 0] - 235))
+    assert np.ptp(around) > 1.95 * math.pi      # the pen stayed down all the way round
+    assert ink[:, 2].min() > PAPER - cfg.PEN_PRESS - 2
+    assert tip(arm)[2] > PAPER + cfg.PEN_LIFT - 3
+
+
+def test_refuses_what_it_cannot_reach_before_moving(plotter):
+    before = len(plotter.link.arm.commands)
+    with pytest.raises(ArmError, match="reach"):
+        run(plotter.along([plotter.end(), (500, 0, 0)], 50))
+    with pytest.raises(ArmError, match="set it up"):
+        run(plotter.along([(200, -50, -40), (200, 50, -40)], 50))      # doesn't start where the arm is
+    assert len(plotter.link.arm.commands) == before
+
+
+@pytest.mark.parametrize("height, problem", [(-115.0, "stick out more"), (0.0, "sticks out too far")])
+def test_refuses_a_pen_that_cannot_reach_the_whole_paper(plotter, height, problem):
+    with pytest.raises(ArmError, match=problem):
+        plotter.set_paper([(x, y, height) for x, y, _ in TOUCHES])
+
+
+@pytest.mark.parametrize("height", [-103.0, -60.0, -26.0])
+def test_every_part_of_the_paper_can_be_drawn_on(clock, height):
+    """With long and short pens. Getting back to the middle never lowers the pen."""
+    p = Plotter(SimLink())
+    run(p.get_ready())
+    p.set_paper([(x, y, height) for x, y, _ in TOUCHES])
+    for x in (*cfg.PAPER_X, READY[0]):
+        for y in (*cfg.PAPER_Y, 0):
+            run(p.draw([(x, y)]))
+            heights = []
+            run(p.get_ready(), lambda: heights.append(p.end()[2]))
+            assert min(heights) > height + cfg.PEN_LIFT - 1
+
+
+def test_moves_after_a_long_rest(plotter, clock):
+    clock.now += 120        # while you draw on the screen
+    run(plotter.draw([(220, 0), (230, 0)]))
+
+
+def test_stops_when_blocked_or_not_answering(plotter):
+    plotter.link.arm.stuck = {0}
+    with pytest.raises(ArmError, match="blocked"):
+        run(plotter.draw([(220, -70), (220, 70)]))
+    plotter.link.arm.stuck = set()
+    run(plotter.get_ready())
+    plotter.link.received = lambda text: None
+    with pytest.raises(ArmError, match="stopped answering"):
+        run(plotter.practice())
+
+
+def test_jaws_stop_on_a_pen_without_straining(plotter):
+    arm = plotter.link.arm
+    run(plotter.jaws(cfg.GRIP_OPEN))
+    assert arm.joints[5] == pytest.approx(cfg.GRIP_OPEN, abs=0.03)
+
+    def pen():
+        if arm.joints[5] >= 2.8:
+            arm.stuck = {5}
+    run(plotter.jaws(cfg.GRIP_SQUEEZE), pen)
+    assert 0.1 < plotter.target[5] - arm.joints[5] < 0.3

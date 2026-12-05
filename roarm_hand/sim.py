@@ -20,7 +20,7 @@ class FakeArm:
         self.goal = list(joints)
         self.motors_on = True
         self.light = 0
-        self.stiction = 0.0     # joints don't start moving for errors smaller than this
+        self.friction = [0.0] * 6   # how far short of that each joint stops, whichever way it came from
         self.sag = [0.0] * 6    # how far each joint stops from where it's sent
         self.stuck = set()      # joint numbers that refuse to move
         self.commands = []
@@ -50,7 +50,8 @@ class FakeArm:
         self.time = now
         for i, goal in enumerate(self.goal):
             error = goal + self.sag[i] - self.joints[i]
-            if i not in self.stuck and abs(error) > self.stiction:
+            error -= min(self.friction[i], max(-self.friction[i], error))
+            if i not in self.stuck:
                 self.joints[i] += min(step, max(-step, error))
 
 
@@ -58,8 +59,13 @@ class SimLink(Link):
     def __init__(self, arm=None):
         super().__init__()
         self.arm = arm or FakeArm()
+        self.delay = 0.0        # how long position reports take to arrive
+        self.replies = []
 
     def send(self, cmd):
         reply = self.arm.handle(json.dumps(cmd))
+        now = time.monotonic()
         if reply:
-            self.received(reply)
+            self.replies.append((now + self.delay, reply))
+        while self.replies and self.replies[0][0] <= now:
+            self.received(self.replies.pop(0)[1])

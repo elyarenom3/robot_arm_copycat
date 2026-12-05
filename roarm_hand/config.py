@@ -43,3 +43,15 @@ SAG_LIMIT = 0.1             # the most any joint is nudged; 0 turns this off
 TARGET_TIMEOUT = 0.4        # hold still if there has been no hand in view for this long
 BLOCKED_ERROR = 0.5         # pause if a joint is this far from where it was sent...
 BLOCKED_TIME = 0.5          # ...for this long
+
+# Drawing with a pen (draw.py). The paper is a 150 x 100 mm area in front of the arm.
+PAPER_X = (185.0, 285.0)    # its nearest and furthest edge from the middle of the arm's base
+PAPER_Y = (-75.0, 75.0)     # its right and left edge, as the arm sees it
+PEN_SPEED = 20.0            # mm/s while drawing; slower is neater
+TRAVEL_SPEED = 60.0         # mm/s with the pen lifted
+PEN_LIFT = 10.0             # how high the pen is lifted between lines
+PEN_PRESS = 2.0             # how far below the paper the pen aims; the arm gives, so this presses lightly
+MAX_PRESS = 6.0             # the most the - and + keys can set that to
+PEN_HOLD = 0.2              # how hard the jaws grip the pen: how far past it they try to close
+JAW_FLOOR = -110.0          # the jaws never go lower than this, about 16 mm above the table
+REPORT_DELAY = 0.08         # seconds between the arm being somewhere and us hearing about it

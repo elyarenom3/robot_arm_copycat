@@ -44,11 +44,12 @@ def pose_of(joints):
     return {"base": base, "r": r, "z": z, "tilt": s + e + w - math.pi / 2, "roll": roll, "grip": grip}
 
 
-def solve(pose):
+def solve(pose, floor=None):
     """Joint angles for a pose, or None if the arm can't or shouldn't go there."""
+    floor = cfg.HEIGHT[0] if floor is None else floor
     wrist_r = pose["r"] - HAND * math.cos(HAND_ANGLE + pose["tilt"])
     wrist_z = pose["z"] + HAND * math.sin(HAND_ANGLE + pose["tilt"])
-    if wrist_r < MIN_WRIST_REACH or wrist_z < cfg.HEIGHT[0] or pose["z"] < cfg.HEIGHT[0] - 1:
+    if wrist_r < MIN_WRIST_REACH or wrist_z < floor or pose["z"] < floor - 1:
         return None
     dist = math.hypot(wrist_r, wrist_z)
     a = (UPPER_ARM**2 + dist**2 - FOREARM**2) / (2 * UPPER_ARM * dist)
