@@ -1,6 +1,7 @@
 import math
 import random
 
+import numpy as np
 import pytest
 
 from roarm_hand import config as cfg
@@ -8,6 +9,7 @@ from roarm_hand.follower import FOLLOWING, HOMING, PAUSED, Follower, lowest_poin
 from roarm_hand.kinematics import HOME, pose_of, solve, tilt_at
 from roarm_hand.link import ArmError
 from roarm_hand.sim import LIMITS, FakeArm, SimLink
+from sticky import MEASURED, StickyArm
 
 DT = 0.04
 
@@ -32,7 +34,13 @@ def run(f, seconds, target=None):
 
 
 def moves(f):
-    return [c for c in f.link.arm.commands if c["T"] != 105]
+    return [c for c in f.link.arm.commands if c["T"] not in (105, 108)]
+
+
+def where(f):
+    """The gripper's position in mm: forward, left, up."""
+    pose = arm_pose(f)
+    return np.array([pose["r"] * math.cos(pose["base"]), pose["r"] * math.sin(pose["base"]), pose["z"]])
 
 
 def arm_pose(f):
@@ -80,8 +88,9 @@ def test_never_jumps_and_never_leaves_the_safe_area(follower):
 
 
 def test_holds_still_when_the_hand_disappears(follower):
+    follower.speed = 0.3        # slow enough not to have got there anyway
     follower.ask(FOLLOWING)
-    run(follower, 0.5, GOAL)
+    run(follower, 0.15, GOAL)
     run(follower, 1)
     count = len(moves(follower))
     run(follower, 3)
@@ -129,7 +138,7 @@ def test_pauses_when_blocked(follower):
     follower.link.arm.stuck = {0}
     follower.ask(FOLLOWING)
     run(follower, 4, {**GOAL, "base": 0.9})
-    assert follower.state == PAUSED and "blocked" in follower.message
+    assert follower.state == PAUSED and "The base seems blocked" in follower.message
     assert moves(follower)[-1]["base"] == pytest.approx(0, abs=0.01)     # stopped pushing
 
 
@@ -246,3 +255,61 @@ def test_sag_correction_is_limited(follower):
     follower.ask(FOLLOWING)
     run(follower, 10, GOAL)
     assert max(abs(t) for t in follower.trim) <= cfg.SAG_LIMIT
+
+
+def test_follows_the_hand_from_where_the_arm_is(follower):
+    start = where(follower)
+    follower.ask(FOLLOWING)
+    run(follower, 1, {"hand": (500.0, 20.0, -30.0)})       # wherever the hand is, the arm stays put...
+    assert where(follower) == pytest.approx(start, abs=1)
+    run(follower, 2, {"hand": (480.0, 70.0, -60.0)})       # ...then moves as the hand moves
+    assert where(follower) - start == pytest.approx([-20, 50, -30], abs=1.5)
+
+
+def test_waits_at_the_edge_and_comes_back_at_once(follower):
+    follower.ask(FOLLOWING)
+    run(follower, 1, {"hand": (0.0, 0.0, 0.0)})
+    run(follower, 3, {"hand": (0.0, 2000.0, 0.0)})         # far past the arm's left
+    assert arm_pose(follower)["base"] == pytest.approx(cfg.BASE, abs=0.01)
+    edge = where(follower)
+    run(follower, 2, {"hand": (0.0, 1900.0, 0.0)})         # 10 cm back is 10 cm back
+    assert where(follower) - edge == pytest.approx([0, -100, 0], abs=1.5)
+
+
+def test_keeps_up_with_a_moving_hand(follower):
+    """At a steady 1 rad/s it isn't behind: it moves at the hand's speed, not only towards where it is. It aims
+    where the hand will be once the camera's delay and the next step are over."""
+    follower.ask(FOLLOWING)
+    run(follower, 1, {"base": -0.5, "r": 330.0, "z": 100.0})
+    for i in range(30):
+        t = follower.clock.now
+        follower.set_target({"base": -0.5 + i * 0.04, "r": 330.0, "z": 100.0})
+        follower.tick(t, DT)
+        follower.clock.sleep(DT)
+    ahead = follower.sent[0] - (-0.5 + 29 * 0.04)
+    assert ahead == pytest.approx(cfg.LEAD + DT, abs=0.01)     # 0.2 behind when it only chased where the hand was
+
+
+def test_moving_fast_isnt_mistaken_for_being_blocked(clock):
+    """A real arm lags behind when it moves fast, and tells where it is a moment late."""
+    link = SimLink(StickyArm(paper=-1e6, **MEASURED))
+    link.delay = cfg.REPORT_DELAY
+    f = Follower(link)
+    f.clock = clock
+    rng = random.Random(3)
+    f.ask(FOLLOWING)
+    for _ in range(40):
+        target = {"base": rng.uniform(-cfg.BASE, cfg.BASE), "r": rng.uniform(*cfg.REACH),
+                  "z": rng.uniform(*cfg.HEIGHT), "roll": rng.uniform(-cfg.ROLL_LIMIT, cfg.ROLL_LIMIT)}
+        run(f, rng.uniform(0.3, 1.5), target)
+        assert f.state == FOLLOWING, f.message
+
+
+def test_motors_are_stronger_while_following_then_put_back(follower):
+    follower.ask(FOLLOWING)
+    run(follower, 0.2, GOAL)
+    stronger = [c for c in follower.link.arm.commands if c["T"] == 108]
+    assert sorted((c["joint"], c["p"]) for c in stronger) == [(j, cfg.STRENGTH) for j in range(1, 6)]
+    follower.release()
+    usual = [c for c in follower.link.arm.commands if c["T"] == 108][5:]
+    assert sorted((c["joint"], c["p"]) for c in usual) == [(j, 16) for j in range(1, 6)]

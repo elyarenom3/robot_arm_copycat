@@ -6,7 +6,7 @@ import cv2
 
 from . import config as cfg
 from .follower import FOLLOWING, HOMING
-from .hand import scale
+from .hand import distance, scale
 from .kinematics import points
 
 BONES = [(0, 1), (1, 2), (2, 3), (3, 4), (0, 5), (5, 6), (6, 7), (7, 8), (5, 9), (9, 10), (10, 11), (11, 12),
@@ -67,10 +67,24 @@ def draw_arm(frame, joints, x0, y0, side, facing_me=False):
         text(frame, name, x0 + i * side + 6, y0 + 16, GREY, 0.4)
 
 
-def draw(frame, follower, hand, fps, gripper_only=False, facing_me=False):
+def draw_side(frame, hand, picture, width=192, top=92):
+    """What the side camera sees, small, in the top right corner."""
     h, w = frame.shape[:2]
-    m = cfg.FRAME_MARGIN
-    cv2.rectangle(frame, (int(m * w), int(m * h)), (int((1 - m) * w), int((1 - m) * h)), GREY, 1)
+    if picture is not None:
+        picture = picture.copy()
+        if hand:
+            draw_hand(picture, hand)
+        small = cv2.resize(picture, (width, round(width * picture.shape[0] / picture.shape[1])))
+        frame[top:top + small.shape[0], w - width - 8:w - 8] = small
+        top += small.shape[0]
+    words, color = ("side: sees your hand", GREEN) if hand else ("side: no hand, in/out held", ORANGE)
+    shade(frame, w - width - 8, top, w - 8, top + 20)
+    text(frame, words, w - width - 4, top + 15, color, 0.45)
+
+
+def draw(frame, follower, hand, fps, gripper_only=False, facing_me=False, side=None):
+    """side: (hand, picture) from the side camera, if there is one."""
+    h, w = frame.shape[:2]
     if hand:
         draw_hand(frame, hand)
     shade(frame, 0, 0, w, 84)
@@ -84,12 +98,16 @@ def draw(frame, follower, hand, fps, gripper_only=False, facing_me=False):
     if hand:
         opened = scale(hand.openness, cfg.FIST, cfg.OPEN)
         words = "peace sign" if hand.peace else "open" if opened == 1 else "closed" if opened == 0 else f"{100 * opened:.0f}% open"
-        text(frame, f"hand: {words}  ({hand.openness:.2f}; closed below {cfg.FIST}, open above {cfg.OPEN})", 10, 52)
+        away = distance(hand.size, hand.aspect) / 10
+        text(frame, f"hand: {words}  ({hand.openness:.2f}; closed below {cfg.FIST}, open above {cfg.OPEN})"
+                    f"   {away:.0f} cm away", 10, 52)
     else:
         text(frame, "no hand in view, so the arm holds still", 10, 52, ORANGE)
     if follower.light:
         text(frame, "TORCH ON", w - 130, 28, (0, 255, 255), 0.7, 2)
     text(frame, follower.message or f"{fps:.0f} fps", 10, 74, RED if follower.message else GREY, 0.45)
+    if side:
+        draw_side(frame, *side)
     if follower.link.joints:
         draw_arm(frame, follower.link.joints, w - 375, h - 26 - 125, 125, facing_me)
     text(frame, "SPACE start/pause   H home   W/S tilt   A/D turn jaws   L torch   Q quit", 10, h - 9, GREY, 0.45)

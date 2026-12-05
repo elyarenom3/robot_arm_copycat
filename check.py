@@ -2,6 +2,8 @@
 """Checks to run before following your hand for the first time, in this order:
 
     python check.py camera      your webcam sees your hand opening and closing (no arm needed)
+    python check.py cameras     every camera with its number, to find your iPhone's
+    python check.py side        a side camera (--side-camera N) sees your hand move in and out, and which way
     python check.py arm         the arm answers; nothing is told to move
     python check.py gripper     only the gripper moves
     python check.py move        the whole arm makes small, slow moves
@@ -26,13 +28,14 @@ from hand_follow import open_camera
 from roarm_hand import config as cfg
 from roarm_hand.display import draw_hand, text
 from roarm_hand.follower import FOLLOWING, PAUSED, Follower
-from roarm_hand.hand import HandTracker
+from roarm_hand.hand import HandTracker, across, distance
 from roarm_hand.kinematics import points, pose_of
 from roarm_hand.link import ArmError, HttpLink, SerialLink, grip_cmd, joints_cmd, strength_cmd
 from roarm_hand.plotter import ALL, PERIOD, READY, Plotter, pace
 
 WINDOW = "Hand check"
 MOVE_TIME = 3.0     # seconds for each move in check_move
+SIDE_READY, SIDE_TIME = 2.0, 6.0    # seconds to get ready for each part of check_side, and to do it
 PAUSE = 1.5         # seconds between announcing a move and making it
 CIRCLES_LOG = Path(__file__).with_name("circles_log.json")
 SLOW_LOG = Path(__file__).with_name("slow_log.json")
@@ -114,6 +117,136 @@ def check_camera(args):
     ok &= result(c <= cfg.FIST, f"fist reads {c:.2f} (needs {cfg.FIST} or less)")
     if not ok:
         print(f"        In roarm_hand/config.py set OPEN to about {o - 0.1:.2f} and FIST to about {c + 0.1:.2f}.")
+    return ok
+
+
+def check_cameras(args):
+    """Shows every camera with its number. An iPhone only appears while it's locked and standing still."""
+    found = []
+    for i in range(5):
+        cap = cv2.VideoCapture(i)
+        began = time.monotonic()
+        while cap.isOpened() and time.monotonic() - began < 2:     # an iPhone takes a moment to start
+            if cap.read()[0]:
+                found.append((i, cap))
+                break
+        else:
+            cap.release()
+    if not found:
+        return result(False, "no cameras found. Allow camera access for your terminal in System Settings > "
+                             "Privacy & Security > Camera")
+    print(f"Found camera {', '.join(str(i) for i, _ in found)}. Each picture shows its number. "
+          "Press any key in the window to finish.")
+    try:
+        while True:
+            tiles = []
+            for i, cap in found:
+                ok, frame = cap.read()
+                tile = cv2.resize(frame, (round(240 * frame.shape[1] / frame.shape[0]), 240)) if ok else \
+                    np.zeros((240, 320, 3), np.uint8)
+                text(tile, str(i), 12, 56, (0, 170, 255), 1.8, 4)
+                tiles.append(tile)
+            cv2.imshow(WINDOW, np.hstack(tiles))
+            if cv2.waitKey(1) != -1:
+                break
+    finally:
+        for _, cap in found:
+            cap.release()
+        cv2.destroyAllWindows()
+    return True
+
+
+def watch_both(front_cap, side_cap, trackers, start, words):
+    """Show both cameras with an instruction, and return the hands they saw while it was carried out."""
+    seen, began = [], time.monotonic()
+    while time.monotonic() - began < SIDE_READY + SIDE_TIME:
+        (ok, front), (ok_side, side) = front_cap.read(), side_cap.read()
+        if not (ok and ok_side):
+            raise SystemExit("A camera stopped sending pictures.")
+        front = cv2.flip(front, 1)
+        hands = [tracker.find(picture, time.monotonic() - start) for tracker, picture in zip(trackers, (front, side))]
+        doing = time.monotonic() - began > SIDE_READY
+        if doing:
+            seen.append(hands)
+        tiles = []
+        for picture, hand, name in zip((front, side), hands, ("Mac", "side")):
+            if hand:
+                draw_hand(picture, hand)
+            tile = cv2.resize(picture, (round(360 * picture.shape[1] / picture.shape[0]), 360))
+            text(tile, name if hand else name + ": can't see your hand", 10, 345, (0, 170, 255), 0.7, 2)
+            tiles.append(tile)
+        picture = np.hstack(tiles)
+        text(picture, ("Now: " if doing else "Get ready: ") + words, 10, 32, (0, 170, 255), 0.75, 2)
+        cv2.imshow(WINDOW, picture)
+        if cv2.waitKey(1) & 0xFF in (27, ord("q")):
+            raise SystemExit("Stopped.")
+    return seen
+
+
+def judge_side(in_out, sideways):
+    """From the hands both cameras saw while yours moved towards the Mac and back, then left and right:
+    whether the side camera works, whether it needs --side-flip, and what to say."""
+    said = []
+    for seen in (in_out, sideways):
+        share = sum(1 for front, side in seen if side) / max(1, sum(1 for front, side in seen if front))
+        if share < 0.6:
+            said.append((False, f"the side camera saw your hand only {100 * share:.0f}% of the time. Stand it "
+                                "level with your hand, 40 to 60 cm away, with your hand in the middle of its picture"))
+            return False, False, said
+    said.append((True, "the side camera sees your hand"))
+    both = [(f, s) for f, s in in_out if f and s]
+    mac = np.array([-distance(f.size, f.aspect) for f, _ in both])      # forward, as the Mac's camera guesses
+    side = np.array([across(s, s.size) for _, s in both])
+    if len(both) < 10 or np.ptp(mac) < 60 or np.ptp(side) < 30:
+        said.append((False, "your hand didn't move far enough towards the Mac and back: move it 15 cm or so"))
+        return False, False, said
+    agree = np.corrcoef(mac, side)[0, 1]
+    if abs(agree) < 0.7:
+        said.append((False, "the two cameras disagree about your hand moving in and out. Stand the side camera "
+                            "level with your hand, looking straight across at it"))
+        return False, False, said
+    flip = agree < 0
+    said.append((True, f"moving towards the Mac is to the {'left' if flip else 'right'} in the side camera's "
+                       f"picture; it saw your hand move {np.ptp(side) / 10:.0f} cm, and the Mac's camera "
+                       f"guessed {np.ptp(mac) / 10:.0f} cm"))
+    both = [(f, s) for f, s in sideways if f and s]
+    mac = np.array([across(f, f.size) for f, _ in both])
+    side = np.array([across(s, s.size) for _, s in both])
+    if len(both) < 10 or np.ptp(mac) < 60:
+        said.append((False, "your hand didn't move far enough left and right: move it 15 cm or so"))
+        return False, flip, said
+    slope = abs(np.polyfit(mac, side, 1)[0])
+    if slope > 0.35:
+        said.append((False, f"moving your hand sideways moved it in and out {100 * slope:.0f}% as much in the "
+                            "side camera's picture. Turn it to look straight across, square on to the Mac's camera"))
+        return False, flip, said
+    said.append((True, "moving sideways hardly looks like moving in and out to it"))
+    return True, flip, said
+
+
+def check_side(args):
+    if not args.side_camera:
+        raise SystemExit("Give the side camera's number, as in: python check.py side --side-camera 1\n"
+                         "python check.py cameras shows the numbers.")
+    front_cap, side_cap = open_camera(args.camera), open_camera(args.side_camera, side=True)
+    trackers = [HandTracker(), HandTracker()]
+    start = time.monotonic()
+    print("Follow the instructions in the video window. Hold your hand up with your palm towards the Mac.")
+    try:
+        in_out = watch_both(front_cap, side_cap, trackers, start, "move your hand to the Mac and back, 3 times")
+        sideways = watch_both(front_cap, side_cap, trackers, start, "move your hand left and right, 3 times")
+    finally:
+        for tracker in trackers:
+            tracker.close()
+        front_cap.release()
+        side_cap.release()
+        cv2.destroyAllWindows()
+    ok, flip, said = judge_side(in_out, sideways)
+    for good, words in said:
+        result(good, words)
+    if ok:
+        extra = (f" --camera {args.camera}" if args.camera != "0" else "") + (" --side-flip" if flip else "")
+        print(f"\n        Use it with:  python hand_follow.py --side-camera {args.side_camera}{extra}")
     return ok
 
 
@@ -322,13 +455,15 @@ def check_slow(link, args):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("check", choices=("camera", "arm", "gripper", "move", "circles", "slow"))
+    ap.add_argument("check", choices=("camera", "cameras", "side", "arm", "gripper", "move", "circles", "slow"))
     ap.add_argument("--camera", default="0")
+    ap.add_argument("--side-camera")
     ap.add_argument("--serial", metavar="PORT")
     ap.add_argument("--ip")
     args = ap.parse_args()
-    if args.check == "camera":
-        raise SystemExit(0 if check_camera(args) else 1)
+    cameras = {"camera": check_camera, "cameras": check_cameras, "side": check_side}
+    if args.check in cameras:
+        raise SystemExit(0 if cameras[args.check](args) else 1)
     link = None
     try:
         link = HttpLink(args.ip) if args.ip else SerialLink(args.serial)

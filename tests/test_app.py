@@ -12,6 +12,8 @@ import pytest
 import check
 import hand_follow
 from roarm_hand import config as cfg
+from roarm_hand.hand import Hand, distance, mm_across
+from roarm_hand.kinematics import pose_of
 from roarm_hand.link import SerialLink
 from roarm_hand.plotter import PERIOD
 from roarm_hand.sim import FakeArm, SimLink
@@ -74,7 +76,7 @@ def test_gripper_opens_and_closes_with_the_hand(pty_arm, screen, extra):
     assert grip_at(4.9) == pytest.approx(cfg.GRIP_CLOSED, abs=0.1)
     assert grip_at(7.4) == pytest.approx(cfg.GRIP_OPEN, abs=0.1)
     kinds = {c["T"] for c in pty_arm.arm.commands}
-    assert kinds == ({105, 106} if extra else {105, 102})
+    assert kinds == ({105, 106} if extra else {105, 102, 108})
     assert frames
 
 
@@ -186,3 +188,93 @@ def test_camera_check(screen, monkeypatch, second, passes):
     monkeypatch.setattr(check, "open_camera", lambda source: FakeCamera(["open_hand.jpg", second], seconds=4.5))
     args = argparse.Namespace(camera="0")
     assert check.check_camera(args) == passes
+
+
+def test_reaches_in_and_out_with_a_side_camera(pty_arm, screen):
+    keys, frames = screen
+    keys.append(" ")
+    link = SerialLink(pty_arm.port)
+    link.read_joints()
+    front = FakeCamera(["open_hand.jpg"] * 3, seconds=2.5)
+    side = FakeCamera([], seconds=2.5)
+    side.pictures = [camera_picture("open_hand.jpg", x=x) for x in (300, 340, 300)]
+    poses = []
+    original = front.read
+
+    def read():
+        pty_arm.arm.advance()
+        poses.append((time.monotonic(), pose_of(pty_arm.arm.joints)))
+        return original()
+
+    front.read = read
+    hand_follow.run(link, front, hand_follow.parse_args(["--side-camera", "1"]), side)
+    link.close()
+
+    def at(seconds):
+        return min(poses, key=lambda p: abs(p[0] - front.start - seconds))[1]
+
+    before, out, back = at(2.4), at(4.9), at(7.4)
+    assert out["r"] > before["r"] + 20 and back["r"] < out["r"] - 20
+    assert out["base"] == pytest.approx(before["base"], abs=0.02)      # nothing else moves
+    assert out["z"] == pytest.approx(before["z"], abs=2)
+    assert frames
+
+
+def seen(forward, right, flip=False, slant=0.0):
+    """The hands both cameras see, for a hand this far forward and right of where it started (mm). The Mac's
+    camera is 500 mm away and the side camera 400 mm, square on unless slanted."""
+    away = 500 - forward
+    size = 95 * 4 / 3 / 2 / np.tan(np.radians(cfg.CAMERA_FOV) / 2) / away
+    front = Hand([], 0.5 + right / (4 / 3 * mm_across(size)), 0.5, size, 1.7, aspect=4 / 3)
+    across = (forward + slant * right) * (-1 if flip else 1)
+    side = Hand([], 0.5 + across / (4 / 3 * mm_across(0.2)), 0.5, 0.2, 1.7, aspect=4 / 3)
+    return front, side
+
+
+def moves(flip=False, slant=0.0, missing=0.0):
+    waves = np.sin(np.linspace(0, 6 * np.pi, 60))
+    in_out = [seen(80 * w, 0, flip, slant) for w in waves]
+    sideways = [seen(0, 100 * w, flip, slant) for w in waves]
+    for i in range(int(missing * 60)):
+        in_out[i] = (in_out[i][0], None)
+    return in_out, sideways
+
+
+@pytest.mark.parametrize("flip", [False, True])
+def test_side_check_says_which_way_round(flip):
+    ok, flipped, said = check.judge_side(*moves(flip))
+    assert ok and flipped == flip, said
+
+
+@pytest.mark.parametrize("problem, words", [(dict(slant=0.6), "square on"), (dict(missing=0.5), "only 50%")])
+def test_side_check_finds_problems(problem, words):
+    ok, _, said = check.judge_side(*moves(**problem))
+    assert not ok and words in said[-1][1]
+
+
+def test_side_check_wants_a_big_enough_move():
+    in_out, sideways = moves()
+    ok, _, said = check.judge_side(in_out[:5], sideways)
+    assert not ok and "far enough" in said[-1][1]
+
+
+def test_cameras_check_shows_each_camera_with_its_number(screen, monkeypatch):
+    keys, frames = screen
+    keys.append("x")
+
+    class Camera:
+        def __init__(self, number):
+            self.number = number
+
+        def isOpened(self):
+            return self.number in (0, 1)
+
+        def read(self):
+            return True, np.zeros((480, 640, 3), np.uint8)
+
+        def release(self):
+            pass
+
+    monkeypatch.setattr(cv2, "VideoCapture", Camera)
+    assert check.check_cameras(argparse.Namespace())
+    assert frames[0].shape[:2] == (240, 640)       # two cameras side by side

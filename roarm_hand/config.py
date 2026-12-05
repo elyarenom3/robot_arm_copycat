@@ -19,16 +19,29 @@ GRIP_SQUEEZE = 3.20         # where a fist sends it: slightly past closed, so th
 FIST = 1.30                 # at or below this the gripper closes completely...
 LET_GO = FIST + 0.12        # ...and stays closed until your hand opens past this
 OPEN = 1.50                 # at or above this it is fully open
-FRAME_MARGIN = 0.15         # ignore the outer 15% of the picture, so you needn't reach its edges
-DEPTH_RATIO = 1.5           # your hand looking this many times bigger means full reach
-ROLL_GAIN = 1.5             # how far the jaws turn for each bit you tilt your hand sideways
-ROLL_SLACK = 0.2            # tilting less than this (about 11 degrees) keeps the jaws level
-DEPTH_SLACK = 0.08          # ignore size changes below 8%, so closing your hand doesn't move the arm
+ROLL_GAIN = 1.0             # how far the jaws turn for each bit you tilt your hand sideways
+ROLL_SLACK = 0.1            # tilting less than this (about 6 degrees) keeps the jaws level
+GRIP_HOLD = 1.0             # while your hand opens or closes faster than this (openness a second), its distance
+                            # is held: the webcam misreads it then
+
+# How your hand's movements become the gripper's. The webcam judges distance by how big your palm looks.
+SCALE = 1.0                 # the gripper moves this many mm for each mm your hand moves (--scale)
+PALM = 95.0                 # your palm's length in mm, wrist to the knuckle of your middle finger
+CAMERA_FOV = 65.0           # how wide the camera sees, in degrees. Check with the distance shown on the video
+# Smoothing takes out the shake: (how much it smooths a still hand, how quickly that lets up as your hand
+# moves). Smaller numbers are smoother and laggier.
+SMOOTH = (1.0, 0.03)        # left, right, up and down
+SMOOTH_DEPTH = (0.4, 0.01)  # in and out, which the webcam measures less exactly
+SMOOTH_ROLL = (1.0, 0.5)    # tilting your hand sideways
 
 # Speed limits. --speed scales all of them except the gripper's.
-SPEED = {"base": 1.0, "r": 180.0, "z": 180.0, "tilt": 0.8, "roll": 1.8, "grip": 4.0}
-JOINT_SPEED = 2.0           # no joint ever goes faster than this, whatever the gripper is doing
-GAIN = 5.0                  # how eagerly the arm chases your hand; lower is smoother but laggier
+SPEED = {"base": 3.0, "r": 800.0, "z": 800.0, "tilt": 2.0, "roll": 4.0, "grip": 4.0}
+JOINT_SPEED = 3.5           # no joint ever goes faster than this (200°/s), whatever the gripper is doing
+GAIN = 10.0                 # how tightly the arm chases your hand; lower is smoother but laggier
+RAMP = 0.1                  # seconds to get up to full speed
+LEAD = 0.0                  # aim this many seconds ahead of your hand: less delay, but it overshoots when you stop
+STRENGTH = 32               # how hard the motors push to get where they're sent, while following (the arm
+                            # starts at 16, which lags and sags more)
 HOME_SPEED = 0.5            # fastest joint speed when moving to the home pose
 TILT_LIMIT = 0.8            # how far the W/S keys can tilt the gripper
 ROLL_LIMIT = 1.5            # how far the jaws can turn either way
@@ -42,7 +55,8 @@ SAG_LIMIT = 0.1             # the most any joint is nudged; 0 turns this off
 # Safety.
 TARGET_TIMEOUT = 0.4        # hold still if there has been no hand in view for this long
 BLOCKED_ERROR = 0.5         # pause if a joint is this far from where it was sent...
-BLOCKED_TIME = 0.5          # ...for this long
+BLOCKED_TIME = 0.5          # ...for this long...
+BLOCKED_LAG = 0.3           # ...at any time in this many seconds before (it's normal to lag a little)
 
 # Drawing with a pen (draw.py).
 # A5 paper, 21 by 14.8 cm. The far corners are as far as the arm reaches with a 9 cm pen pointing down.

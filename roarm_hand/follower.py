@@ -3,16 +3,24 @@
 import math
 import threading
 import time
+from collections import deque
 
 from . import config as cfg
 from .kinematics import HOME, points, pose_of, solve, tilt_at
-from .link import ArmError, grip_cmd, joints_cmd, light_cmd
+from .link import ArmError, grip_cmd, joints_cmd, light_cmd, strength_cmd
 
 PAUSED, FOLLOWING, HOMING = "paused", "following", "going home"
+JOINT_NAMES = ("base", "shoulder", "elbow", "wrist", "jaws' turning")
+MOVING = ("base", "r", "z", "roll")     # what follows the hand's own speed as well as where it is
+LIMITS = {"base": (-cfg.BASE, cfg.BASE), "r": cfg.REACH, "z": cfg.HEIGHT, "roll": (-cfg.ROLL_LIMIT, cfg.ROLL_LIMIT)}
 
 
 def clamp(v, lo, hi):
     return max(lo, min(hi, v))
+
+
+def deg(q):
+    return f"{math.degrees(q):.0f}°"
 
 
 def lowest_point(joints):
@@ -37,15 +45,19 @@ class Motion:
         pose = pose or self.pose
         return solve({**pose, "tilt": pose["tilt"] + tilt_at(pose["z"])})
 
-    def step(self, target, dt):
-        """Move one step toward target (any of the pose's values) and return the joint angles."""
+    def step(self, target, dt, ahead=None):
+        """Move one step toward target (any of the pose's values) and return the joint angles.
+        ahead: how fast the target itself is moving, for any of them."""
         new = dict(self.pose)
+        ahead = ahead or {}
         for k, top in cfg.SPEED.items():
             if k != "grip":
                 top *= self.speed
             error = target.get(k, self.pose[k]) - self.pose[k]
-            wanted = clamp(error * cfg.GAIN, -top, top)
-            change = 2 * top * cfg.GAIN * dt    # reaches top speed in about 0.1 s
+            change = top / cfg.RAMP * dt
+            # Slow down in time to stop on the target, at the speed it's moving itself.
+            catch_up = min(abs(error) * cfg.GAIN, math.sqrt(2 * top / cfg.RAMP * abs(error)))
+            wanted = clamp(ahead.get(k, 0.0) + math.copysign(catch_up, error), -top, top)
             self.velocity[k] += clamp(wanted - self.velocity[k], -change, change)
             new[k] += self.velocity[k] * dt
         # At the edge of what the arm can reach, keep whichever movements still work.
@@ -106,6 +118,11 @@ class Follower(threading.Thread):
         self.was = None
         self.light = self.light_now = False
         self.blocked_since = None
+        self.history = deque(maxlen=round(hz))     # (when, joints) sent in the last second
+        self.anchor = None          # added to the hand's position to give the gripper's (mm: forward, left, up)
+        self.seen, self.seen_time = {}, None    # the last target, and when it was set
+        self.ahead = dict.fromkeys(MOVING, 0.0)     # how fast the target is moving
+        self.strong = False
         self.next_poll = 0.0
         self.running = True
 
@@ -146,11 +163,19 @@ class Follower(threading.Thread):
                 self.fail(str(e))
             last = now
             time.sleep(max(0.0, self.period - (time.monotonic() - now)))
-        if self.light_now:
-            try:
+        self.release()
+
+    def release(self):
+        """Torch off and the motors back to how the arm starts."""
+        try:
+            if self.light_now:
                 self.link.send(light_cmd(False))
-            except ArmError:
-                pass
+            if self.strong:
+                for joint in range(1, 6):
+                    self.link.send(strength_cmd(joint, 16))
+                self.strong = False
+        except ArmError:
+            pass
 
     def fail(self, message):
         self.state, self.message = PAUSED, message
@@ -183,10 +208,15 @@ class Follower(threading.Thread):
             start = self.sent       # the arm sags slightly; starting from its sagged pose would add up
         self.message, self.blocked_since = "", None
         self.motion = Motion(start, self.speed)
+        self.anchor = None
         if self.gripper_only:
             if request == FOLLOWING:
                 self.state = FOLLOWING
             return
+        if not self.strong:
+            for joint in range(1, 6):
+                self.link.send(strength_cmd(joint, cfg.STRENGTH))
+            self.strong = True
         solved = self.motion.joints()
         usable = solved and max(abs(a - b) for a, b in zip(solved[:5], start[:5])) < 0.02
         if request == HOMING or not usable:
@@ -213,21 +243,54 @@ class Follower(threading.Thread):
         self.send(joints)
         if self.home_progress >= 1.0:
             self.motion = Motion(joints, self.speed)
+            self.anchor = None
             self.state = self.after_home if self.after_home == FOLLOWING else PAUSED
 
     def follow_step(self, now, dt):
         with self.lock:
             fresh = now - self.target_time < cfg.TARGET_TIMEOUT
             target = {**self.target, "tilt": self.offsets["tilt"]} if fresh else {}
+            stamp = self.target_time
             if "roll" in target:
                 target["roll"] = clamp(target["roll"] + self.offsets["roll"], -cfg.ROLL_LIMIT, cfg.ROLL_LIMIT)
         if self.gripper_only:
             target = {k: v for k, v in target.items() if k == "grip"}
-        joints = self.motion.step(target, dt)
+        if "hand" in target:
+            target.update(self.place(*target.pop("hand")))
+        self.lead(target, stamp, now)
+        joints = self.motion.step(target, dt, self.ahead)
         if self.gripper_only:
             joints = (self.sent or self.link.joints)[:5] + [self.motion.pose["grip"]]
         if joints:
             self.send(joints)
+
+    def place(self, forward, left, up):
+        """Where the gripper should be for a hand position: as far from where it was when following began
+        as the hand is from where it was then. Past the edge of where the gripper may go, it waits at the
+        edge, and comes back as soon as the hand does."""
+        if self.anchor is None:
+            p = self.motion.pose
+            self.anchor = (p["r"] * math.cos(p["base"]) - forward, p["r"] * math.sin(p["base"]) - left, p["z"] - up)
+        x, y, z = (a + b for a, b in zip(self.anchor, (forward, left, up)))
+        base, r, z_in = clamp(math.atan2(y, x), *LIMITS["base"]), clamp(math.hypot(x, y), *cfg.REACH), clamp(z, *cfg.HEIGHT)
+        moved = (r * math.cos(base) - x, r * math.sin(base) - y, z_in - z)
+        self.anchor = tuple(a + m for a, m in zip(self.anchor, moved))
+        return {"base": base, "r": r, "z": z_in}
+
+    def lead(self, target, stamp, now):
+        """Work out how fast the target moves, and aim where it will be by the time the arm gets there."""
+        if not target:
+            self.ahead = dict.fromkeys(MOVING, 0.0)
+            return
+        if stamp != self.seen_time:
+            gap = stamp - self.seen_time if self.seen_time else 1.0
+            for k in MOVING:
+                speed = (target[k] - self.seen[k]) / gap if k in target and k in self.seen and gap < 0.25 else 0.0
+                self.ahead[k] += (speed - self.ahead[k]) * min(1.0, gap / 0.04)
+            self.seen, self.seen_time = {k: target[k] for k in MOVING if k in target}, stamp
+        for k in MOVING:
+            if k in target:
+                target[k] = clamp(target[k] + self.ahead[k] * (now - stamp + cfg.LEAD), *LIMITS[k])
 
     def send(self, joints):
         out = [q + t for q, t in zip(joints, self.trim + [0.0])]
@@ -235,6 +298,7 @@ class Follower(threading.Thread):
             return
         self.link.send(grip_cmd(joints[5]) if self.gripper_only else joints_cmd(out))
         self.sent, self.out = list(joints), out
+        self.history.append((time.monotonic(), self.sent[:5]))
 
     def correct_sag(self):
         """Called with each position report. Once the arm has settled, nudge each joint that stopped
@@ -269,14 +333,23 @@ class Follower(threading.Thread):
             return
         if now - self.link.joints_time > 2:
             raise ArmError("The arm stopped answering, so it's paused.")
-        error = max(abs(a - b) for a, b in zip(self.sent[:5], self.link.joints[:5]))
+        # Compare where the arm was when it reported with anywhere it was sent a little before then.
+        then = self.link.joints_time - cfg.REPORT_DELAY
+        recent = [j for t, j in self.history if then - cfg.BLOCKED_LAG <= t <= then]
+        earlier = [j for t, j in self.history if t < then - cfg.BLOCKED_LAG][-1:]
+        error = min((max(abs(a - b) for a, b in zip(j, self.link.joints[:5])) for j in earlier + recent), default=0.0)
         if error < cfg.BLOCKED_ERROR:
             self.blocked_since = None
         elif self.blocked_since is None:
             self.blocked_since = now
         elif now - self.blocked_since > cfg.BLOCKED_TIME:
+            sent, seen = self.sent, list(self.link.joints)
+            self.history.clear()
             measured = self.link.read_joints()
-            self.link.send(joints_cmd(measured[:5] + [self.sent[5]]))   # stop pushing
+            self.link.send(joints_cmd(measured[:5] + [sent[5]]))   # stop pushing
             self.sent = self.out = self.was = None
             self.trim = [0.0] * 5
-            raise ArmError("The arm seems blocked, so it's paused. Clear the way, then press SPACE.")
+            i = max(range(5), key=lambda k: abs(sent[k] - seen[k]))
+            print(f"[arm] The {JOINT_NAMES[i]} was sent to {deg(sent[i])} but stayed at {deg(seen[i])}. "
+                  f"All five, sent: {' '.join(map(deg, sent[:5]))}  reported: {' '.join(map(deg, seen[:5]))}")
+            raise ArmError(f"The {JOINT_NAMES[i]} seems blocked, so it's paused. Clear the way, then press SPACE.")

@@ -3,6 +3,7 @@
 import math
 import os
 import urllib.request
+from collections import deque
 from dataclasses import dataclass
 
 import cv2
@@ -40,9 +41,21 @@ class Hand:
     openness: float     # about 0.7-1.05 for a fist, 1.5-1.8 for an open hand
     lean: float = 0.0   # sideways tilt in the picture: 0 is upright, + is towards your right
     peace: bool = False # a peace sign: first two fingers up, the other two curled in
+    aspect: float = 4 / 3   # the picture's width over its height
+    time: float = 0.0   # when the picture was taken, in seconds
 
 
-def measure(landmarks, world, aspect):
+def mm_across(size):
+    """How many mm one picture-height spans where a palm looks this big."""
+    return cfg.PALM / max(size, 1e-3)
+
+
+def distance(size, aspect):
+    """Roughly how far a palm that looks this big is from the camera, in mm."""
+    return mm_across(size) * aspect / 2 / math.tan(math.radians(cfg.CAMERA_FOV) / 2)
+
+
+def measure(landmarks, world, aspect, seconds=0.0):
     """landmarks: 2D points in the picture. world: the same points in 3D, in metres."""
     def flat(i, j):
         return math.hypot((landmarks[i].x - landmarks[j].x) * aspect, landmarks[i].y - landmarks[j].y)
@@ -62,6 +75,8 @@ def measure(landmarks, world, aspect):
         openness=sum(fingers) / len(fingers),
         peace=min(fingers[:2]) > 1.5 and max(fingers[2:]) < 1.3,
         lean=math.atan2((landmarks[9].x - landmarks[0].x) * aspect, landmarks[0].y - landmarks[9].y),
+        aspect=aspect,
+        time=seconds,
     )
 
 
@@ -84,7 +99,7 @@ class HandTracker:
         if not found.hand_landmarks:
             return None
         h, w = frame.shape[:2]
-        return measure(found.hand_landmarks[0], found.hand_world_landmarks[0], w / h)
+        return measure(found.hand_landmarks[0], found.hand_world_landmarks[0], w / h, seconds)
 
     def close(self):
         self.landmarker.close()
@@ -99,38 +114,122 @@ def mix(a, b, f):
     return a + (b - a) * f
 
 
-class Mapper:
-    """Turns hands into arm targets."""
+def smoothing(cutoff, dt):
+    """How far to move towards a new reading, for a filter that lets through changes slower than cutoff (Hz)."""
+    return 1 / (1 + 1 / (2 * math.pi * cutoff * dt))
 
-    def __init__(self, facing_me=False, use_depth=True):
+
+class Smooth:
+    """Takes the shake out of a reading but hardly delays it when it changes quickly: a "one euro filter"
+    (Casiez, Roussel and Vogel, 2012). still: Hz let through when the reading holds still. quick: how much
+    more for each unit a second it changes."""
+
+    def __init__(self, still, quick):
+        self.still, self.quick = still, quick
+        self.value = self.speed = self.time = None
+
+    def __call__(self, value, now):
+        if self.time is None or not 0 < now - self.time < 0.5:     # nothing recent to smooth it with
+            self.value, self.speed, self.time = value, 0.0, now
+            return value
+        dt, self.time = now - self.time, now
+        self.speed += ((value - self.value) / dt - self.speed) * smoothing(1.0, dt)
+        self.value += (value - self.value) * smoothing(self.still + self.quick * abs(self.speed), dt)
+        return self.value
+
+
+class Steady:
+    """A palm's size, held while the hand opens or closes (cameras misjudge it then) and carried on smoothly
+    after, so that doesn't look like the hand moving."""
+
+    def __init__(self):
+        self.fix = 1.0      # corrects the size for how opening or closing the hand misread it
+        self.held = None    # the size held meanwhile
+        self.size = None    # the last size given
+
+    def __call__(self, size, hold):
+        size *= self.fix
+        if hold:
+            self.held = self.held or self.size or size
+            return self.held
+        if self.held:
+            self.fix *= self.held / size
+            size, self.held = self.held, None
+        self.size = size
+        return size
+
+
+def across(hand, size):
+    """How far right of the middle of its picture the hand is, in mm, for a palm that looks this big."""
+    return (hand.x - 0.5) * hand.aspect * mm_across(size)
+
+
+class Mapper:
+    """Turns hands into targets for the arm: where the hand is (mm, in the arm's directions: forward, left,
+    up) and how the gripper should be. The arm follows how the hand moves from wherever it starts.
+
+    With side=True a second camera looks at the hand from the side, square on to the first. In its picture,
+    moving towards or away from the first camera is moving across, which it sees far more exactly than
+    the first camera can judge from how big the palm looks. side_flip: towards the first camera is to the
+    left in the side camera's picture, as when it stands on your left."""
+
+    def __init__(self, facing_me=False, use_depth=True, scale=cfg.SCALE, side=False, side_flip=False):
         self.facing_me = facing_me
         self.use_depth = use_depth
+        self.scale = scale
+        self.side = side
+        self.side_flip = side_flip
         self.fist = False
         self.reset()
 
     def reset(self):
-        """Make the hand's next distance from the camera the middle of the arm's reach."""
-        self.start_size = None
-        self.depth = 0.0
+        """Start afresh, as when the hand comes back after a while."""
+        depth = cfg.SMOOTH if self.side else cfg.SMOOTH_DEPTH
+        self.smooth = [Smooth(*cfg.SMOOTH), Smooth(*cfg.SMOOTH), Smooth(*depth)]
+        self.smooth_lean = Smooth(*cfg.SMOOTH_ROLL)
+        self.recent = deque()       # (time, openness) for the last tenth of a second
+        self.front, self.from_side = Steady(), Steady()
+        self.flat = None            # without depth: the palm's size when first seen
+        self.forward = 0.0          # with a side camera: how far forward the hand is, before smoothing
+        self.offset = None          # added to what the side camera sees; None while it can't see the hand
 
-    def target(self, hand):
-        u = scale(hand.x, cfg.FRAME_MARGIN, 1 - cfg.FRAME_MARGIN)   # 0 = left of the picture
-        v = scale(hand.y, cfg.FRAME_MARGIN, 1 - cfg.FRAME_MARGIN)   # 0 = top
-        if self.start_size is None:
-            self.start_size = hand.size
+    def gripping(self, hand):
+        """Whether the hand is opening or closing, or making a peace sign: cameras misjudge its size then."""
+        self.recent.append((hand.time, hand.openness))
+        while self.recent[0][0] < hand.time - 0.1:
+            self.recent.popleft()
+        then, was = self.recent[0]
+        return hand.peace or (hand.time > then and abs(hand.openness - was) / (hand.time - then) > cfg.GRIP_HOLD)
+
+    def reach(self, hand, side, size, hold):
+        """How far forward the hand is, in mm. When the side camera can't see it, it stays where it was."""
+        if not self.use_depth:
+            return 0.0
+        if not self.side:
+            return -distance(size, hand.aspect)
+        if side is None:
+            self.offset = None
+            return self.forward
+        seen = across(side, self.from_side(side.size, hold)) * (-1 if self.side_flip else 1)
+        if self.offset is None:         # just seen again: carry on from where it was
+            self.offset = self.forward - seen
+        self.forward = seen + self.offset
+        return self.forward
+
+    def target(self, hand, side=None):
+        """side: the same hand seen by the side camera, if it sees it."""
+        hold = self.gripping(hand)
         if self.use_depth:
-            # Log, so moving your hand closer or further has an even effect.
-            depth = math.log(max(hand.size, 1e-3) / self.start_size)
-            slack = math.log(1 + cfg.DEPTH_SLACK)
-            self.depth = min(max(self.depth, depth - slack), depth + slack)
-        # Your right is the arm's right when it faces the same way as you.
-        turn = mix(-cfg.BASE, cfg.BASE, u)
-        limit = math.log(cfg.DEPTH_RATIO)
-        target = {
-            "base": turn if self.facing_me else -turn,
-            "r": mix(*cfg.REACH, scale(self.depth, -limit, limit)),
-            "z": mix(*cfg.HEIGHT, 1 - v),
-        }
+            size = self.front(hand.size, hold)
+        else:
+            size = self.flat = self.flat or hand.size
+        right = across(hand, size)
+        down = (hand.y - 0.5) * mm_across(size)
+        forward = self.reach(hand, side, size, hold)
+        right, down, forward = (f(v, hand.time) for f, v in zip(self.smooth, (right, down, forward)))
+        s = self.scale
+        # Your right is the arm's right when it faces the same way as you. Towards the camera is forward.
+        target = {"hand": (forward * s, (right if self.facing_me else -right) * s, -down * s)}
         if hand.openness <= cfg.FIST:
             self.fist = True
         elif hand.openness >= cfg.LET_GO and not hand.peace:
@@ -140,7 +239,8 @@ class Mapper:
         elif not hand.peace:        # a peace sign leaves the gripper as it is
             target["grip"] = mix(cfg.GRIP_CLOSED, cfg.GRIP_OPEN, scale(hand.openness, cfg.FIST, cfg.OPEN))
         if abs(hand.lean) < 2:      # with the hand upside down, leave the jaws as they are
-            roll = math.copysign(max(0.0, abs(hand.lean) - cfg.ROLL_SLACK) * cfg.ROLL_GAIN, hand.lean)
+            lean = self.smooth_lean(hand.lean, hand.time)
+            roll = math.copysign(max(0.0, abs(lean) - cfg.ROLL_SLACK) * cfg.ROLL_GAIN, lean)
             roll = min(cfg.ROLL_LIMIT, max(-cfg.ROLL_LIMIT, roll))
             target["roll"] = -roll if self.facing_me else roll
         return target
