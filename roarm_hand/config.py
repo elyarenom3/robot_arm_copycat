@@ -57,6 +57,7 @@ PEN_SLEW = 0.15             # on the paper, the extra push to beat friction chan
 AIM_SLEW = 40.0             # ...and the aim this slowly (mm/s): faster jolts the pen
 PEN_OFF = 1.5               # wait for the pen when it's this far from where it should be (mm)...
 PEN_WAIT = 1.0              # ...but not longer than this
+PEN_ACC = 0                 # how gently the motors start and stop while drawing: 0 is as hard as they can
 BASE_STRENGTH = 32          # the base needs more strength than usual to drag a pen; above 32 it vibrates
 PEN_HOLD = 0.2              # how hard the jaws grip the pen: how far past it they try to close
 JAW_FLOOR = -110.0          # the jaws never go lower than this, about 16 mm above the table

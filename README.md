@@ -136,6 +136,8 @@ For neat lines, the pen should only just touch the paper. A pen pressed hard is 
 
 What the arm did, and anything it reported, is saved in `last_drawing.json` when you quit, which helps to find out what went wrong.
 
+If the arm jitters or jerks, even in the air, run `python check.py circles`. The arm draws six circles in the air, well above the paper, each with one motor setting changed, and asks which looked smooth. What happened is saved in `circles_log.json`.
+
 ## Getting it precise
 
 - The arm's own weight makes it stop 2 cm or so short. When it holds still for half a second, it nudges itself the rest of the way. `python check.py move` shows how close it gets.
@@ -161,6 +163,7 @@ The torch is whatever is plugged into the arm's 12 V light port.
 | "The arm didn't answer over USB" | turn on the 12 V power, then try the arm's other USB-C port; only one controls it |
 | "The arm's motors have no 12 V power" or "are switched off" | check the 12 V plug and switch, then restart the arm as in step 4 above |
 | "Couldn't open /dev/..." | close other programs using the arm |
+| The arm jitters while drawing, even in the air | `python check.py circles`, see above |
 | The USB disconnects partway through | plug the arm straight into the laptop, not through a hub or dock, with a short data cable, and check the 12 V supply is the arm's own |
 | The gripper doesn't fully open or close | run `python check.py camera` and use the numbers it suggests |
 | The arm moves the opposite way to you | add `--facing-me`, or take it off |

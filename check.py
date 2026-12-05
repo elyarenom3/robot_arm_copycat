@@ -5,6 +5,10 @@
     python check.py arm         the arm answers; nothing is told to move
     python check.py gripper     only the gripper moves
     python check.py move        the whole arm makes small, slow moves
+
+And for drawing with a pen:
+
+    python check.py circles     circles in the air, each with different motor settings, to see which is smoothest
 """
 
 import argparse
@@ -12,8 +16,10 @@ import json
 import math
 import statistics
 import time
+from pathlib import Path
 
 import cv2
+import numpy as np
 
 from hand_follow import open_camera
 from roarm_hand import config as cfg
@@ -21,11 +27,25 @@ from roarm_hand.display import draw_hand, text
 from roarm_hand.follower import FOLLOWING, PAUSED, Follower
 from roarm_hand.hand import HandTracker
 from roarm_hand.kinematics import pose_of
-from roarm_hand.link import ArmError, HttpLink, SerialLink, grip_cmd
+from roarm_hand.link import ArmError, HttpLink, SerialLink, grip_cmd, strength_cmd
+from roarm_hand.plotter import ALL, READY, Plotter
 
 WINDOW = "Hand check"
 MOVE_TIME = 3.0     # seconds for each move in check_move
 PAUSE = 1.5         # seconds between announcing a move and making it
+CIRCLES_LOG = Path(__file__).with_name("circles_log.json")
+
+# Each circle changes one thing from the one before it, so whichever looks smoother shows what helps.
+# Strengths are each motor's push for how far off it is: 16 is the arm's own setting. acc is how gently
+# the motors start and stop: 0 is as hard as they can, 10 is 1000 steps/s² (4096 steps a turn).
+CIRCLES = [
+    ("as drawing does now: stronger base, extra push", dict(base=cfg.BASE_STRENGTH, push=True, acc=0)),
+    ("no extra push", dict(base=cfg.BASE_STRENGTH, push=False, acc=0)),
+    ("base at its usual strength too", dict(base=16, push=False, acc=0)),
+    ("gentle starts and stops (acc 10)", dict(base=cfg.BASE_STRENGTH, push=False, acc=10)),
+    ("gentler starts and stops (acc 4)", dict(base=cfg.BASE_STRENGTH, push=False, acc=4)),
+    ("gentle (acc 10) with extra push", dict(base=cfg.BASE_STRENGTH, push=True, acc=10)),
+]
 
 
 def result(ok, words):
@@ -167,9 +187,53 @@ def check_move(link, args):
     return ok
 
 
+def check_circles(link, args):
+    print("The arm will go above the middle of the paper and draw six circles in the air, 6 cm across.\n"
+          "A pen can stay in the jaws: it stays well above the paper. Watch each circle closely and note\n"
+          "which numbers move smoothly and which jitter or jerk. Ctrl+C stops it.")
+    confirm("Ready?")
+    p = Plotter(link)
+    log, (x, y, z) = [], READY
+    z -= 10                                     # where it waits is just too high to reach all the way round
+    try:
+        for _ in p.get_ready():
+            pass
+        for number, (name, s) in enumerate(CIRCLES, 1):
+            laps = 2 if s["push"] else 1        # with the extra push, the first lap learns how much
+            print(f"\n{number}. {name}" + (" (it learns during the first lap)" if s["push"] else ""))
+            link.send(strength_cmd(1, s["base"]))
+            p.acc = s["acc"]
+            for _ in p.to(x + 30, y, z, learn=()):
+                pass
+            p.lag = [[0.0, 0.0] for _ in range(5)]     # start each circle without any extra push
+            for _ in p.hold(PAUSE):
+                pass
+            ring = [(x + 30 * math.cos(a), y + 30 * math.sin(a), z) for a in np.linspace(0, 2 * math.pi * laps, 60 * laps)]
+            start = len(p.log)
+            for _ in p.along(ring, cfg.PEN_SPEED * 1.5, ALL if s["push"] else ()):
+                pass
+            log.append({"name": name, **s, "steps": p.log[start:]})
+        p.acc = 0
+        for _ in p.to(x, y, z, learn=()):
+            pass
+    except ArmError as e:
+        return result(False, str(e))
+    finally:
+        try:
+            p.finish()
+        except ArmError:
+            pass
+        if log:
+            CIRCLES_LOG.write_text(json.dumps({"circles": log, "arm said": link.heard}))
+    smooth = input("\nWhich numbers looked smooth? (for example: 4 5, or none): ").strip()
+    CIRCLES_LOG.write_text(json.dumps({"smooth": smooth, "circles": log, "arm said": link.heard}))
+    print(f"Saved in {CIRCLES_LOG.name}.")
+    return True
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("check", choices=("camera", "arm", "gripper", "move"))
+    ap.add_argument("check", choices=("camera", "arm", "gripper", "move", "circles"))
     ap.add_argument("--camera", default="0")
     ap.add_argument("--serial", metavar="PORT")
     ap.add_argument("--ip")
@@ -179,7 +243,7 @@ def main():
     link = None
     try:
         link = HttpLink(args.ip) if args.ip else SerialLink(args.serial)
-        ok = {"arm": check_arm, "gripper": check_gripper, "move": check_move}[args.check](link, args)
+        ok = {"arm": check_arm, "gripper": check_gripper, "move": check_move, "circles": check_circles}[args.check](link, args)
     except ArmError as e:
         ok = result(False, str(e))
     except KeyboardInterrupt:

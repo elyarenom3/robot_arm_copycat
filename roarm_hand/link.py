@@ -33,9 +33,11 @@ class ArmError(Exception):
     pass
 
 
-def joints_cmd(joints):
+def joints_cmd(joints, acc=0):
+    """acc is how hard the motors may speed up and slow down, in 100 steps/s² (4096 steps a turn): 0 means
+    as hard as they can, so each new position is a sudden start and stop."""
     names = ("base", "shoulder", "elbow", "wrist", "roll", "hand")
-    return {"T": 102, **{n: round(q, 4) for n, q in zip(names, joints)}, "spd": 0, "acc": 0}
+    return {"T": 102, **{n: round(q, 4) for n, q in zip(names, joints)}, "spd": 0, "acc": acc}
 
 
 def grip_cmd(grip):

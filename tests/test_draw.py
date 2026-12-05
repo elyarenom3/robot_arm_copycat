@@ -15,6 +15,12 @@ PEN = 70.0          # how far the pen sticks out of the jaws
 TABLE = -126.0
 
 
+@pytest.fixture(autouse=True)
+def log_elsewhere(monkeypatch, tmp_path):
+    """The real log is of someone's last drawing, kept to find out what went wrong with it."""
+    monkeypatch.setattr(draw, "LOG", tmp_path / "last_drawing.json")
+
+
 @pytest.fixture
 def app(clock):
     link = SimLink(realistic_arm())

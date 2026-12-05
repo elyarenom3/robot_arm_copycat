@@ -1,6 +1,7 @@
 """Runs the real programs with a video instead of a webcam and a fake arm on a virtual USB port."""
 
 import argparse
+import json
 import time
 
 import cv2
@@ -10,6 +11,7 @@ import check
 import hand_follow
 from roarm_hand import config as cfg
 from roarm_hand.link import SerialLink
+from roarm_hand.sim import FakeArm, SimLink
 from test_hand import camera_picture
 
 
@@ -85,11 +87,30 @@ def test_arm_and_gripper_checks_pass_on_a_working_arm(pty_arm, monkeypatch, caps
 def test_checks_move_nothing_without_permission(pty_arm, monkeypatch):
     monkeypatch.setattr("builtins.input", lambda q: "")
     link = SerialLink(pty_arm.port)
-    for step in (check.check_gripper, check.check_move):
+    for step in (check.check_gripper, check.check_move, check.check_circles):
         with pytest.raises(SystemExit):
             step(link, None)
     link.close()
     assert {c["T"] for c in pty_arm.arm.commands} <= {105}
+
+
+def test_circles_check_tries_each_setting_and_saves_what_happened(clock, monkeypatch, tmp_path):
+    answers = iter(["y", "4 5"])
+    monkeypatch.setattr("builtins.input", lambda question: next(answers))
+    monkeypatch.setattr(check, "CIRCLES_LOG", tmp_path / "circles_log.json")
+    link = SimLink(FakeArm())
+    assert check.check_circles(link, None)
+    saved = json.loads((tmp_path / "circles_log.json").read_text())
+    assert saved["smooth"] == "4 5"
+    assert [c["name"] for c in saved["circles"]] == [name for name, _ in check.CIRCLES]
+    for circle in saved["circles"]:
+        steps = circle["steps"]
+        assert len(steps) > 150
+        extra = max(abs(row[1 + i] - row[7 + i]) for row in steps for i in range(5))
+        assert (extra > 0) == circle["push"]            # the extra push only where it says so
+    moves = [c for c in link.arm.commands if c["T"] == 102]
+    assert {c["acc"] for c in moves} == {0, 4, 10}
+    assert [c["p"] for c in link.arm.commands if c["T"] == 108][-1] == 16      # the arm's own setting again
 
 
 @pytest.mark.parametrize("stuck, passes", [(set(), True), ({0}, False), ({2}, False), ({4}, False)],

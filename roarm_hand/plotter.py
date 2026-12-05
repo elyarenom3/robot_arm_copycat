@@ -59,6 +59,7 @@ class Plotter:
         self.way = [0] * 5
         self.turn = self.target[:5]                 # the furthest each joint has gone that way
         self.slew = 0.5                             # how fast the extra push may change (rad/s)
+        self.acc = cfg.PEN_ACC
         self.lead = [0.0] * 5                       # what's being added now
         self.history = deque(maxlen=50)
         self.heard = time.monotonic()
@@ -102,7 +103,7 @@ class Plotter:
         self.target = list(joints)
         self.history.append((now, self.target, list(self.way)))
         sent = [q + d for q, d in zip(joints, self.lead + [0.0])]
-        self.link.send(joints_cmd(sent))
+        self.link.send(joints_cmd(sent, self.acc))
         self.log.append([round(v, 4) for v in (now, *joints, *sent, self.link.joints_time, *self.link.joints)])
         self.ticks += 1
         if self.ticks % 2 == 0:
