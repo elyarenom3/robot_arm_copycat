@@ -5,7 +5,7 @@ import numpy as np
 import pytest
 
 import draw
-from draw import ENTER, SPACE, TOP, App, H, W
+from draw import ENTER, SHARP, SPACE, TOP, App, H, W, smooth
 from roarm_hand import config as cfg
 from roarm_hand.plotter import READY, Plotter
 from roarm_hand.sim import SimLink
@@ -24,10 +24,12 @@ def app(clock):
 
 def scribble(app, points):
     """Draw a line with the mouse."""
-    app.mouse(cv2.EVENT_LBUTTONDOWN, points[0][0], points[0][1] + TOP, cv2.EVENT_FLAG_LBUTTON)
-    for x, y in points[1:]:
-        app.mouse(cv2.EVENT_MOUSEMOVE, x, y + TOP, cv2.EVENT_FLAG_LBUTTON)
-    app.mouse(cv2.EVENT_LBUTTONUP, *points[-1], 0)
+    def mouse(event, point, flags):
+        app.mouse(event, point[0] * SHARP, (point[1] + TOP) * SHARP, flags)
+    mouse(cv2.EVENT_LBUTTONDOWN, points[0], cv2.EVENT_FLAG_LBUTTON)
+    for point in points[1:]:
+        mouse(cv2.EVENT_MOUSEMOVE, point, cv2.EVENT_FLAG_LBUTTON)
+    mouse(cv2.EVENT_LBUTTONUP, points[-1], 0)
 
 
 def pen_tip(app):
@@ -66,8 +68,7 @@ def test_draws_on_paper_what_you_drew_on_screen(app):
     person(app, look)
     assert not app.error and app.drawn == 2 and "Done" in app.words
 
-    wanted = np.vstack([np.linspace(a, b, 50) for line in app.lines for a, b in zip(line, line[1:])])
-    wanted = np.array([app.to_paper(*p) for p in wanted])
+    wanted = np.array([app.to_paper(*p) for line in app.lines for p in app.curve(line)])
     ink = np.array(ink)
     off = [np.min(np.linalg.norm(wanted - p, axis=1)) for p in ink]
     missed = [np.min(np.linalg.norm(ink - p, axis=1)) for p in wanted]
@@ -98,7 +99,7 @@ def test_paper_is_the_right_way_round(clock):
     facing = App(Plotter(SimLink()), facing_me=True)
     assert facing.to_paper(0, 0) == (x0, y0)            # far from you: next to the arm, on its right
     for app in (same, facing):
-        assert app.to_screen(*app.to_paper(120, 450)) == (120, 450)
+        assert app.to_screen(*app.to_paper(120, 450)) == pytest.approx((120, 450))
 
 
 def test_space_stops_and_lifts_the_pen(app):
@@ -138,9 +139,22 @@ def test_mouse_and_keys(app):
     assert len(app.lines) == 1
     app.press("+")
     assert app.plotter.press == cfg.PEN_PRESS + 0.5
+    app.press("s")
+    assert app.smoothness == cfg.SMOOTHNESS + 0.5
     app.press("c")
     assert app.lines == [] and app.press(ENTER) and app.job is None
     assert not app.press("q")
+
+
+def test_smoothing_removes_shake_but_keeps_the_shape():
+    rng = np.random.default_rng(0)
+    angles = np.linspace(0, 2 * math.pi, 45)        # a quick circle with a shaky hand
+    ring = np.stack([300 + 70 * np.cos(angles), 300 + 70 * np.sin(angles)], axis=1)
+    line = smooth(ring + rng.normal(0, 1.5, ring.shape), 9)
+    assert np.abs(np.hypot(*(line - 300).T) - 70).max() < 3
+    way = np.unwrap(np.arctan2(*np.diff(line, axis=0).T))
+    assert np.abs(np.diff(way)).max() < 0.15        # no visible corners
+    assert len(smooth([(5, 5)], 9)) == 2            # a dot
 
 
 def test_window(monkeypatch, clock):
@@ -157,6 +171,7 @@ def test_window(monkeypatch, clock):
             return ord(step)
         return -1
     monkeypatch.setattr(cv2, "namedWindow", lambda *a: None)
+    monkeypatch.setattr(cv2, "resizeWindow", lambda *a: None)
     monkeypatch.setattr(cv2, "setMouseCallback", lambda name, f: mouse.append(f))
     monkeypatch.setattr(cv2, "imshow", lambda name, frame: frames.append(frame))
     monkeypatch.setattr(cv2, "waitKey", wait_key)

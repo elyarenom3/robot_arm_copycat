@@ -17,6 +17,7 @@ WINDOW = "Draw with the arm"
 SCALE = 6                           # pixels per mm
 W, H = int((Y1 - Y0) * SCALE), int((X1 - X0) * SCALE)
 TOP, BOTTOM = 72, 30                # bars above and below the paper
+SHARP = 2                           # the picture has this many times more pixels, for sharp screens
 ENTER, SPACE, ESC = "\r", " ", "\x1b"
 TOUCH = ((200, -55), (200, 55), (270, 0))       # where the pen is lowered to find the paper
 NUDGE = {"s": -1, "S": -5, "w": 1, "W": 5}      # mm
@@ -26,15 +27,25 @@ WHITE, GREY, RED = (255, 255, 255), (170, 170, 170), (90, 90, 255)
 START = "Draw or write here with the mouse or trackpad.\nENTER: the arm draws it on paper"
 
 
-def smooth(line, spacing=0.5):
-    """Even out a hand-drawn line: points every half mm, with the shake of the mouse taken out."""
+def smooth(line, amount, spacing=3):
+    """Take the shake out of a hand-drawn line. A bigger amount (in pixels) is smoother but rounds corners more."""
     line = np.array(line, float)
     along = np.append(0, np.cumsum(np.linalg.norm(np.diff(line, axis=0), axis=1)))
     count = max(2, round(along[-1] / spacing) + 1)
     line = np.stack([np.interp(np.linspace(0, along[-1], count), along, line[:, k]) for k in (0, 1)], axis=1)
-    for _ in range(3):
+    for _ in range(round(2 * (amount / spacing) ** 2)):
         line[1:-1] = (line[:-2] + 2 * line[1:-1] + line[2:]) / 4
     return line
+
+
+def stroke(frame, line, color, width):
+    """Draw a line given in paper pixels, placed to a sixteenth of a pixel."""
+    dots = np.round((np.array(line, float) + (0, TOP)) * SHARP * 16).astype(np.int32)
+    cv2.polylines(frame, [dots], False, color, width * SHARP, cv2.LINE_AA, 4)
+
+
+def write(frame, words, y, color, size=0.45):
+    text(frame, words, 12 * SHARP, y * SHARP, color, size * SHARP)
 
 
 def pressed():
@@ -55,6 +66,8 @@ class App:
         self.drawn = 0              # how many of those lines are on the paper
         self.trace = [[]]           # where the pen has really been, in pixels
         self.drawing = False        # the mouse button is down
+        self.smoothness = cfg.SMOOTHNESS
+        self.state = self.sheet = None
         self.job = None             # what the arm is doing: a generator that does one small step at a time
         self.key = None
         self.words, self.error = START, ""
@@ -71,10 +84,13 @@ class App:
         u, v = (Y1 - y) / (Y1 - Y0), (X1 - x) / (X1 - X0)
         if self.facing_me:
             u, v = 1 - u, 1 - v
-        return round(u * W), round(v * H)
+        return u * W, v * H
+
+    def curve(self, line):
+        return smooth(line, self.smoothness * SCALE)
 
     def mouse(self, event, px, py, flags, _=None):
-        py -= TOP
+        px, py = px / SHARP, py / SHARP - TOP
         held = event == cv2.EVENT_LBUTTONDOWN or (event == cv2.EVENT_MOUSEMOVE and flags & cv2.EVENT_FLAG_LBUTTON)
         if self.job or not held or not (0 <= px < W and 0 <= py < H):
             self.drawing = False
@@ -136,7 +152,7 @@ class App:
         yield from p.get_ready()
         for line in self.lines[self.drawn:]:
             self.words = f"Drawing line {self.drawn + 1} of {len(self.lines)}...\nSPACE: stop and lift the pen"
-            yield from p.draw(smooth([self.to_paper(*point) for point in line]))
+            yield from p.draw([self.to_paper(*point) for point in self.curve(line)])
             self.drawn += 1
         yield from p.to(*READY)
         self.words = ("Done. Draw more to add to it.\n"
@@ -191,31 +207,47 @@ class App:
         elif key in "-=+":
             p = self.plotter
             p.press = min(cfg.MAX_PRESS, max(0.0, p.press + (-0.5 if key == "-" else 0.5)))
+        elif key in "sr":
+            self.smoothness = min(4.0, max(0.0, self.smoothness + (0.5 if key == "s" else -0.5)))
         return True
 
-    def picture(self):
-        frame = np.full((TOP + H + BOTTOM, W, 3), BAR, np.uint8)
-        paper = frame[TOP:TOP + H]
-        paper[:] = PAPER
-        for i, line in enumerate(self.lines):
-            color = DRAWN if i < self.drawn else INK
-            cv2.polylines(paper, [np.array(line, np.int32)], False, color, 4, cv2.LINE_AA)
-            cv2.circle(paper, line[0], 2, color, -1, cv2.LINE_AA)
-        for line in self.trace:
-            if line:
-                cv2.polylines(paper, [np.array(line, np.int32)], False, ARM, 2, cv2.LINE_AA)
-        if self.job and self.ready:
-            cv2.circle(paper, self.to_screen(*self.plotter.position()[:2]), 8, ARM, 2, cv2.LINE_AA)
+    def finished(self, lines):
+        """The picture without whatever is being drawn right now."""
+        frame = np.empty(((TOP + H + BOTTOM) * SHARP, W * SHARP, 3), np.uint8)
+        cv2.rectangle(frame, (0, 0), (W * SHARP, (TOP + H + BOTTOM) * SHARP), BAR, -1)
+        cv2.rectangle(frame, (0, TOP * SHARP), (W * SHARP, (TOP + H) * SHARP - 1), PAPER, -1)
+        for i, line in enumerate(lines):
+            stroke(frame, self.curve(line), DRAWN if i < self.drawn else INK, 4)
+        for line in self.trace[:-1]:
+            stroke(frame, line, ARM, 2)
         first, second = self.words.split("\n")
-        text(frame, first, 12, 24, WHITE, 0.5)
-        text(frame, second, 12, 46, GREY, 0.45)
-        text(frame, self.error, 12, 66, RED, 0.45)
-        text(frame, f"U undo   C clear   P change pen or paper   - / + press lighter or harder "
-                    f"({self.plotter.press:.1f} mm)   Q quit", 12, TOP + H + 20, GREY, 0.45)
+        write(frame, first, 24, WHITE, 0.5)
+        write(frame, second, 46, GREY)
+        write(frame, self.error, 66, RED)
+        write(frame, f"U undo   C clear   P change pen or paper   S / R smoother or rougher ({self.smoothness:.1f})   "
+                     f"- / + press lighter or harder ({self.plotter.press:.1f})   Q quit", TOP + H + 20, GREY)
+        return frame
+
+    def picture(self):
+        # Only redraw everything when something has changed: a fast picture follows the mouse more closely.
+        lines = self.lines[:-1] if self.drawing else self.lines
+        state = (self.words, self.error, self.plotter.press, self.smoothness, self.drawn, len(self.trace),
+                 [len(line) for line in lines])
+        if state != self.state:
+            self.state, self.sheet = state, self.finished(lines)
+        frame = self.sheet.copy()
+        if self.drawing:
+            stroke(frame, self.curve(self.lines[-1]), INK, 4)
+        if self.trace[-1]:
+            stroke(frame, self.trace[-1], ARM, 2)
+        if self.job and self.ready:
+            x, y = self.to_screen(*self.plotter.position()[:2])
+            cv2.circle(frame, (round(x * SHARP), round((y + TOP) * SHARP)), 8 * SHARP, ARM, 2 * SHARP, cv2.LINE_AA)
         return frame
 
     def run(self):
-        cv2.namedWindow(WINDOW)
+        cv2.namedWindow(WINDOW, cv2.WINDOW_NORMAL)
+        cv2.resizeWindow(WINDOW, W, TOP + H + BOTTOM)
         cv2.setMouseCallback(WINDOW, self.mouse)
         try:
             while True:

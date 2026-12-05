@@ -47,6 +47,7 @@ BLOCKED_TIME = 0.5          # ...for this long
 # Drawing with a pen (draw.py). The paper is a 150 x 100 mm area in front of the arm.
 PAPER_X = (185.0, 285.0)    # its nearest and furthest edge from the middle of the arm's base
 PAPER_Y = (-75.0, 75.0)     # its right and left edge, as the arm sees it
+SMOOTHNESS = 1.5            # takes the shake out of your lines; more is smoother but rounds corners (mm)
 PEN_SPEED = 20.0            # mm/s while drawing; slower is neater
 TRAVEL_SPEED = 60.0         # mm/s with the pen lifted
 PEN_LIFT = 10.0             # how high the pen is lifted between lines

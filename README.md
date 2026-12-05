@@ -125,6 +125,7 @@ After that it draws. Lines you add later are drawn on the same paper without ano
 | ENTER | draw it on paper, or go on to the next step |
 | SPACE | stop and lift the pen |
 | U / C | undo the last line / clear everything |
+| S / R | make your lines smoother / rougher; smoother also rounds corners more |
 | - / + | press lighter / harder |
 | P | change the pen or paper, which repeats the set-up |
 | Q or Esc | lift the pen and quit |
