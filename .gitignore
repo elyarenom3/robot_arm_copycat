@@ -7,3 +7,4 @@ hand_landmarker.task
 *.part
 last_drawing.json
 circles_log*.json
+slow_log.json

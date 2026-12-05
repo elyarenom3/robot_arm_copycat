@@ -9,6 +9,7 @@
 And for drawing with a pen:
 
     python check.py circles     circles in the air, each with different motor settings, to see which is smoothest
+    python check.py slow        slow moves, timed by the motors themselves or sent in small steps, to see which jitter
 """
 
 import argparse
@@ -26,14 +27,17 @@ from roarm_hand import config as cfg
 from roarm_hand.display import draw_hand, text
 from roarm_hand.follower import FOLLOWING, PAUSED, Follower
 from roarm_hand.hand import HandTracker
-from roarm_hand.kinematics import pose_of
-from roarm_hand.link import ArmError, HttpLink, SerialLink, grip_cmd, strength_cmd
-from roarm_hand.plotter import ALL, READY, Plotter, pace
+from roarm_hand.kinematics import points, pose_of
+from roarm_hand.link import ArmError, HttpLink, SerialLink, grip_cmd, joints_cmd, strength_cmd
+from roarm_hand.plotter import ALL, PERIOD, READY, Plotter, pace
 
 WINDOW = "Hand check"
 MOVE_TIME = 3.0     # seconds for each move in check_move
 PAUSE = 1.5         # seconds between announcing a move and making it
 CIRCLES_LOG = Path(__file__).with_name("circles_log.json")
+SLOW_LOG = Path(__file__).with_name("slow_log.json")
+STEPS = 4096 / (2 * math.pi)    # motor steps in a radian
+SLOW = 3.0                      # seconds for each move in check_slow
 
 # Each circle changes one thing from the first, so whichever looks smoother shows what causes the jitter.
 # A first round showed that neither the extra push, the base's strength, nor gentler starts and stops (acc)
@@ -247,9 +251,73 @@ def check_circles(link, args):
     return True
 
 
+def follow_reports(link, seconds):
+    """Ask where the arm is, as often as it can answer, for this long."""
+    reports, end = [], time.monotonic() + seconds
+    while time.monotonic() < end:
+        link.poll()
+        time.sleep(0.08)
+        link.check()
+        reports.append([round(link.joints_time, 3), *[round(q, 4) for q in link.joints]])
+    return reports
+
+
+def check_slow(link, args):
+    print("The arm will hold still, then move its base, elbow and shoulder a little, slowly, each one twice:\n"
+          "first from a single command, with the motor timing the move itself, then back again in small\n"
+          "steps, 25 a second, the way drawing moves it. Watch the jaws and note which numbers jitter.\n"
+          "A pen can stay in the jaws: it stays well above the paper. Ctrl+C stops it.")
+    confirm("Ready?")
+    p = Plotter(link)
+    log, (x, y, z) = [], READY
+    try:
+        for _ in p.get_ready():
+            pass
+        for _ in p.to(x, y, z - 10, learn=()):
+            pass
+        for _ in p.hold(PAUSE):
+            pass
+        print("\n1. Holding still, with nothing sent to it")
+        log.append({"name": "holding still", "reports": follow_reports(link, SLOW)})
+        number = 1
+        for joint, name, size in ((0, "base turns", 0.17), (2, "elbow bends", 0.12), (1, "shoulder leans", 0.1)):
+            here = list(p.target)
+            ways = [here[:joint] + [here[joint] + d] + here[joint + 1:] for d in (size, -size)]
+            goal = max(ways, key=lambda q: points(q)[2][1])         # whichever way lifts the jaws
+            spd = max(1, round(size / SLOW * STEPS))
+            print(f"\n{number + 1}. The {name} {math.degrees(size):.0f}°, timed by its own motor")
+            time.sleep(PAUSE)
+            link.send(joints_cmd(goal, acc=10, spd=spd))
+            log.append({"name": f"{name}, by its motor", "spd": spd, "goal": goal,
+                        "reports": follow_reports(link, SLOW + 1)})
+            p.target = goal
+            print(f"\n{number + 2}. The {name} back again, in small steps like drawing")
+            time.sleep(PAUSE)
+            start, count = len(p.log), round(SLOW / PERIOD)
+            for k in range(1, count + 1):
+                p.step([a + (b - a) * k / count for a, b in zip(goal, here)])
+            for _ in p.hold(1.0):
+                pass
+            log.append({"name": f"{name}, in small steps", "steps": p.log[start:]})
+            number += 2
+    except ArmError as e:
+        return result(False, str(e))
+    finally:
+        try:
+            p.finish()
+        except ArmError:
+            pass
+        if log:
+            SLOW_LOG.write_text(json.dumps({"moves": log, "arm said": link.heard}))
+    jittered = input("\nWhich numbers jittered? (for example: 3 5 7, or all, or none): ").strip()
+    SLOW_LOG.write_text(json.dumps({"jittered": jittered, "moves": log, "arm said": link.heard}))
+    print(f"Saved in {SLOW_LOG.name}.")
+    return True
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("check", choices=("camera", "arm", "gripper", "move", "circles"))
+    ap.add_argument("check", choices=("camera", "arm", "gripper", "move", "circles", "slow"))
     ap.add_argument("--camera", default="0")
     ap.add_argument("--serial", metavar="PORT")
     ap.add_argument("--ip")
@@ -259,7 +327,9 @@ def main():
     link = None
     try:
         link = HttpLink(args.ip) if args.ip else SerialLink(args.serial)
-        ok = {"arm": check_arm, "gripper": check_gripper, "move": check_move, "circles": check_circles}[args.check](link, args)
+        checks = {"arm": check_arm, "gripper": check_gripper, "move": check_move, "circles": check_circles,
+                  "slow": check_slow}
+        ok = checks[args.check](link, args)
     except ArmError as e:
         ok = result(False, str(e))
     except KeyboardInterrupt:

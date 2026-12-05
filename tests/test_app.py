@@ -88,7 +88,7 @@ def test_arm_and_gripper_checks_pass_on_a_working_arm(pty_arm, monkeypatch, caps
 def test_checks_move_nothing_without_permission(pty_arm, monkeypatch):
     monkeypatch.setattr("builtins.input", lambda q: "")
     link = SerialLink(pty_arm.port)
-    for step in (check.check_gripper, check.check_move, check.check_circles):
+    for step in (check.check_gripper, check.check_move, check.check_circles, check.check_slow):
         with pytest.raises(SystemExit):
             step(link, None)
     link.close()
@@ -121,6 +121,29 @@ def test_circles_check_tries_each_setting_and_saves_what_happened(clock, monkeyp
     strengths = [(c["joint"], c["p"]) for c in sent if c["T"] == 108]
     assert (4, 32) in strengths and (5, 32) in strengths and (2, 32) not in strengths
     assert sorted(strengths[-5:]) == [(j, 16) for j in range(1, 6)]     # the arm's own settings again
+
+
+def test_slow_check_moves_each_joint_both_ways_and_saves_what_happened(clock, monkeypatch, tmp_path):
+    answers = iter(["y", "3 5 7"])
+    monkeypatch.setattr("builtins.input", lambda question: next(answers))
+    monkeypatch.setattr(check, "SLOW_LOG", tmp_path / "slow_log.json")
+    link = SimLink(FakeArm())
+    sent = []
+    send = link.send
+    link.send = lambda cmd: sent.append(cmd) or send(cmd)
+    assert check.check_slow(link, None)
+    saved = json.loads((tmp_path / "slow_log.json").read_text())
+    assert saved["jittered"] == "3 5 7" and len(saved["moves"]) == 7
+    by_motor = [c for c in sent if c["T"] == 102 and c["spd"]]
+    assert len(by_motor) == 3 and all(20 < c["spd"] < 40 for c in by_motor)
+    moved = [m for m in saved["moves"] if "goal" in m]
+    for move, joint in zip(moved, (0, 2, 1)):
+        reports = np.array(move["reports"])[:, 1:7]
+        assert np.ptp(reports[:, joint]) > 0.08                          # it moved that joint...
+        assert np.ptp(np.delete(reports, joint, axis=1), axis=0).max() < 0.01     # ...and nothing else
+    stepped = [np.array(m["steps"]) for m in saved["moves"] if "steps" in m]
+    assert all(len(s) >= 75 for s in stepped)
+    assert [c["p"] for c in sent if c["T"] == 108][-1] == 16
 
 
 @pytest.mark.parametrize("stuck, passes", [(set(), True), ({0}, False), ({2}, False), ({4}, False)],

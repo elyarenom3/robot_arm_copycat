@@ -138,6 +138,8 @@ What the arm did, and anything it reported, is saved in `last_drawing.json` when
 
 If the arm jitters or jerks, even in the air, run `python check.py circles`. The arm draws five circles in the air, well above the paper, each with one thing changed, and asks which jittered less. What happened is saved in `circles_log.json`.
 
+`python check.py slow` moves the base, elbow and shoulder slowly, each once timed by its own motor and once in small steps the way drawing does, to tell whether the jitter comes from the motors or from how they're told to move. It saves `slow_log.json`.
+
 ## Getting it precise
 
 - The arm's own weight makes it stop 2 cm or so short. When it holds still for half a second, it nudges itself the rest of the way. `python check.py move` shows how close it gets.
