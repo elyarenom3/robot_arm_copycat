@@ -5,6 +5,7 @@ import json
 import time
 
 import cv2
+import numpy as np
 import pytest
 
 import check
@@ -95,22 +96,31 @@ def test_checks_move_nothing_without_permission(pty_arm, monkeypatch):
 
 
 def test_circles_check_tries_each_setting_and_saves_what_happened(clock, monkeypatch, tmp_path):
-    answers = iter(["y", "4 5"])
+    answers = iter(["y", "2 4"])
     monkeypatch.setattr("builtins.input", lambda question: next(answers))
     monkeypatch.setattr(check, "CIRCLES_LOG", tmp_path / "circles_log.json")
+    monkeypatch.setattr(check, "CIRCLES", check.CIRCLES + [("extra push, gently", dict(push=True, acc=10))])
     link = SimLink(FakeArm())
+    sent = []
+    send = link.send
+    link.send = lambda cmd: sent.append(cmd) or send(cmd)
     assert check.check_circles(link, None)
     saved = json.loads((tmp_path / "circles_log.json").read_text())
-    assert saved["smooth"] == "4 5"
+    assert saved["smooth"] == "2 4"
     assert [c["name"] for c in saved["circles"]] == [name for name, _ in check.CIRCLES]
     for circle in saved["circles"]:
-        steps = circle["steps"]
+        steps = np.array(circle["steps"])
         assert len(steps) > 150
-        extra = max(abs(row[1 + i] - row[7 + i]) for row in steps for i in range(5))
-        assert (extra > 0) == circle["push"]            # the extra push only where it says so
-    moves = [c for c in link.arm.commands if c["T"] == 102]
-    assert {c["acc"] for c in moves} == {0, 4, 10}
-    assert [c["p"] for c in link.arm.commands if c["T"] == 108][-1] == 16      # the arm's own setting again
+        extra = np.abs(steps[:, 1:6] - steps[:, 7:12]).max()
+        assert (extra > 0) == circle["push"]                    # the extra push only where it says so
+        moved = np.ptp(steps[:, 7:12], axis=0) > 0.05
+        assert [i for i in range(5) if not moved[i]] == list(circle["still"])
+        reports = len(set(steps[:, 13]))
+        assert (reports > 50) == circle["poll"]                 # asked where it is only where it says so
+    assert {c["acc"] for c in sent if c["T"] == 102} == {0, 10}
+    strengths = [(c["joint"], c["p"]) for c in sent if c["T"] == 108]
+    assert (4, 32) in strengths and (5, 32) in strengths and (2, 32) not in strengths
+    assert sorted(strengths[-5:]) == [(j, 16) for j in range(1, 6)]     # the arm's own settings again
 
 
 @pytest.mark.parametrize("stuck, passes", [(set(), True), ({0}, False), ({2}, False), ({4}, False)],

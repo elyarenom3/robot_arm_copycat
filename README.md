@@ -136,7 +136,7 @@ For neat lines, the pen should only just touch the paper. A pen pressed hard is 
 
 What the arm did, and anything it reported, is saved in `last_drawing.json` when you quit, which helps to find out what went wrong.
 
-If the arm jitters or jerks, even in the air, run `python check.py circles`. The arm draws six circles in the air, well above the paper, each with one motor setting changed, and asks which looked smooth. What happened is saved in `circles_log.json`.
+If the arm jitters or jerks, even in the air, run `python check.py circles`. The arm draws five circles in the air, well above the paper, each with one thing changed, and asks which jittered less. What happened is saved in `circles_log.json`.
 
 ## Getting it precise
 
