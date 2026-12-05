@@ -130,7 +130,11 @@ After that it draws. Lines you add later are drawn on the same paper without ano
 | P | change the pen or paper, which repeats the set-up |
 | Q or Esc | lift the pen and quit |
 
-Add `--facing-me` if the arm faces you. If the drawing looks shaky, lower `PEN_SPEED` in `roarm_hand/config.py`.
+Add `--facing-me` if the arm faces you.
+
+For neat lines, the pen should only just touch the paper. A pen pressed hard is too much for the base to drag sideways, and small letters collapse into single lines. If that happens, press `-` a few times, use a softer felt-tip, and write bigger.
+
+What the arm did is saved in `last_drawing.json` when you quit, which helps to find out what went wrong.
 
 ## Getting it precise
 

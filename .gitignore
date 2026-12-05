@@ -5,3 +5,4 @@ __pycache__/
 .DS_Store
 hand_landmarker.task
 *.part
+last_drawing.json

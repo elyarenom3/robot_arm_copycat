@@ -116,7 +116,7 @@ def test_space_stops_and_lifts_the_pen(app):
     x, y, _ = app.plotter.end()
     while app.job:
         app.work()
-    assert app.plotter.end() == pytest.approx((x, y, -60 + cfg.PEN_LIFT), abs=0.1)
+    assert app.plotter.end() == pytest.approx((x, y, app.plotter.height(x, y, cfg.PEN_LIFT)), abs=0.1)
     assert app.drawn == 0 and app.ready and "Stopped" in app.words
 
 

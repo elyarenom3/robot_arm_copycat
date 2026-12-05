@@ -2,6 +2,8 @@
 """Draw or write in a window, and the arm copies it onto paper with a pen. See README.md."""
 
 import argparse
+import json
+from pathlib import Path
 
 import cv2
 import numpy as np
@@ -25,6 +27,7 @@ TOP, BOTTOM = 72, 30                # bars above and below the paper
 LIVE = 5                            # most pixels of smoothing while you're still drawing, so the ink stays put
 SHARP = 2                           # the picture has this many times more pixels, for sharp screens
 ENTER, SPACE, ESC = "\r", " ", "\x1b"
+LOG = Path(__file__).with_name("last_drawing.json")     # what the arm was told and what it did, to find problems with
 TOUCH = ((200, -55), (200, 55), (270, 0))       # where the pen is lowered to find the paper
 NUDGE = {"s": -1, "S": -5, "w": 1, "W": 5}      # mm
 PAPER, BAR = (250, 250, 250), (45, 45, 45)
@@ -130,7 +133,7 @@ class App:
                     break
                 _, _, z = p.end()
                 if p.joints(x, y, z + NUDGE[key]):
-                    yield from p.to(x, y, z + NUDGE[key], cfg.PEN_SPEED)
+                    yield from p.to(x, y, z + NUDGE[key], cfg.PEN_SPEED, learn=())
             yield from p.hold(0.5)
             touches.append(p.position())
             yield from p.to(x, y, p.end()[2] + cfg.PEN_LIFT)
@@ -171,11 +174,17 @@ class App:
             self.job, self.error, self.words = None, str(e), "Stopped.\nENTER: try again"
         self.key = None
         if self.ready and self.job:
-            x, y, z = self.plotter.position()
-            if z < self.plotter.height(x, y, 1):
-                self.trace[-1].append(self.to_screen(x, y))
+            if self.plotter.down:
+                self.trace[-1].append(self.to_screen(*self.plotter.position()[:2]))
             elif self.trace[-1]:
                 self.trace.append([])
+
+    def save_log(self):
+        p = self.plotter
+        if p.log:
+            lines = [[self.to_paper(*point) for point in self.curve(line)] for line in self.lines]
+            LOG.write_text(json.dumps({"paper": p.paper, "shift": p.paper_shift, "press": p.press, "lag": p.lag,
+                                       "drag": p.drag, "lines": lines, "steps": p.log}))
 
     def stop(self):
         if self.job:
@@ -273,6 +282,8 @@ class App:
             while self.job:
                 self.work()
             cv2.destroyAllWindows()
+            self.save_log()
+            self.plotter.finish()
 
 
 def main():

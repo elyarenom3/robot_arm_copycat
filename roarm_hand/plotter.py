@@ -4,6 +4,9 @@ Friction and weight make every joint stop short of where it's sent, by an amount
 which way it's moving. The arm reports where its joints really are, so the plotter learns that
 amount for both directions and aims ahead by it.
 
+On the paper, the pen's drag adds to that, mostly for the base. So there the plotter learns a second
+amount, and waits for the pen whenever it hangs back.
+
 Points are (x, y, z) of the gripper in mm: x away from the base, y to the arm's left, z up.
 """
 
@@ -16,12 +19,13 @@ import numpy as np
 from . import config as cfg
 from .follower import clamp, lowest_point
 from .kinematics import points, solve
-from .link import ArmError, joints_cmd
+from .link import ArmError, joints_cmd, strength_cmd
 
 PERIOD = 0.04
 TURN = 0.001        # a joint has changed direction once it's this far back (radians)
 READY = (sum(cfg.PAPER_X) / 2, 0.0, 15.0)   # above the middle of the paper, with room to put a pen in
 DOWN = math.pi / 2
+ALL = (0, 1, 2, 3, 4)
 
 
 def pace(path, speed, accel=100.0):
@@ -60,7 +64,11 @@ class Plotter:
         self.ticks = 0
         self.off_since = None
         self.paper = (0.0, 0.0, None)               # height of the gripper when the pen touches: a*x + b*y + c
+        self.paper_shift = 0.0                      # how much higher the paper turned out to be
         self.press = cfg.PEN_PRESS
+        self.drag = [[0.0, 0.0], [0.0, 0.0]]        # mm to aim ahead on the paper: x and y, each moving down and up
+        self.down = False                           # the pen is drawing
+        self.log = []
         self.next = time.monotonic()
 
     # ---- moving
@@ -92,7 +100,9 @@ class Plotter:
             self.lead[i] += clamp(self.lag[i][self.way[i]] - self.lead[i], -0.5 * PERIOD, 0.5 * PERIOD)
         self.target = list(joints)
         self.history.append((now, self.target, list(self.way)))
-        self.link.send(joints_cmd([q + d for q, d in zip(joints, self.lead + [0.0])]))
+        sent = [q + d for q, d in zip(joints, self.lead + [0.0])]
+        self.link.send(joints_cmd(sent))
+        self.log.append([round(v, 4) for v in (now, *joints, *sent, self.link.joints_time, *self.link.joints)])
         self.ticks += 1
         if self.ticks % 2 == 0:
             self.link.poll()
@@ -128,7 +138,7 @@ class Plotter:
                 lag = self.lag[i][way[i]] + 0.2 * errors[i]
                 self.lag[i][way[i]] = clamp(lag, -cfg.SAG_LIMIT, cfg.SAG_LIMIT)
 
-    def along(self, path, speed, learn=(0, 1, 2, 3, 4)):
+    def along(self, path, speed, learn=ALL):
         """Move through a list of points. Nothing moves unless all of them can be reached."""
         steps = [self.joints(*p) for p in pace(path, speed)]
         if None in steps:
@@ -139,9 +149,10 @@ class Plotter:
             self.step(joints, learn)
             yield
 
-    def to(self, x, y, z, speed=cfg.TRAVEL_SPEED):
-        """Straight line from wherever the last move ended."""
-        yield from self.along([self.end(), (x, y, z)], speed)
+    def to(self, x, y, z, speed=cfg.TRAVEL_SPEED, learn=ALL):
+        """Straight line from wherever the last move ended. Near the paper, use learn=(): otherwise the
+        arm takes the paper for friction and learns to push harder."""
+        yield from self.along([self.end(), (x, y, z)], speed, learn)
 
     def end(self):
         r, z = points(self.target)[2]
@@ -152,6 +163,9 @@ class Plotter:
         now = self.link.read_joints()
         if max(abs(a - b) for a, b in zip(now[:5], self.target)) > 0.15:    # moved or restarted since last time
             self.target[:5] = now[:5]
+        for strength in (24, cfg.BASE_STRENGTH):
+            self.link.send(strength_cmd(1, strength))
+            yield from self.hold(0.2)
         start, goal = list(self.target), self.joints(*READY)
         path = [[a + (b - a) * f * f * (3 - 2 * f) for a, b in zip(start, goal)] for f in np.linspace(0, 1, 30)]
         if min(map(lowest_point, path)) < min(lowest_point(start), cfg.JAW_FLOOR) - 5:
@@ -183,16 +197,19 @@ class Plotter:
         """touches: three positions where the pen just touches the paper."""
         a = np.array([[x, y, 1] for x, y, _ in touches])
         self.paper = tuple(np.linalg.solve(a, [z for _, _, z in touches]))
-        for x in cfg.PAPER_X:
-            for y in cfg.PAPER_Y:
-                if self.height(x, y, -cfg.MAX_PRESS) < cfg.JAW_FLOOR:
-                    raise ArmError("The pen is too far into the jaws. Press P and let it stick out more.")
-                if not self.joints(x, y, self.height(x, y, cfg.PEN_LIFT)):
-                    raise ArmError("The pen sticks out too far. Press P and push it further into the jaws.")
+        self.paper_shift = 0.0
+        corners = [(x, y) for x in cfg.PAPER_X for y in cfg.PAPER_Y]
+        spare = min(self.height(x, y, -cfg.MAX_PRESS) for x, y in corners) - cfg.JAW_FLOOR
+        if spare < 0:
+            raise ArmError("The pen is too far into the jaws. Press P and let it stick out more.")
+        above = [d for d in range(6) if all(self.joints(x, y, self.height(x, y, cfg.PEN_LIFT + d)) for x, y in corners)]
+        if not above:
+            raise ArmError("The pen sticks out too far. Press P and push it further into the jaws.")
+        self.shifts = (-min(5, spare), above[-1])       # how far the paper may turn out lower or higher
 
     def height(self, x, y, above):
         a, b, c = self.paper
-        return a * x + b * y + c + above
+        return a * x + b * y + c + self.paper_shift + above
 
     def practice(self):
         """Circles in the air, both ways round, to learn how much each joint lags."""
@@ -211,15 +228,65 @@ class Plotter:
 
     def draw(self, line):
         """Draw one line, a list of (x, y) on the paper, then lift the pen."""
-        (x, y), (end_x, end_y) = line[0], line[-1]
+        x, y = line[0]
         # A run-up in the air, so that the joints already push the right way when the pen lands.
         ahead = next((q for q in line if math.dist(q, line[0]) > 3), line[-1])
         before_x = clamp(2 * x - ahead[0], *cfg.PAPER_X)
         before_y = clamp(2 * y - ahead[1], *cfg.PAPER_Y)
         yield from self.to(before_x, before_y, self.height(before_x, before_y, cfg.PEN_LIFT))
         yield from self.to(x, y, self.height(x, y, cfg.PEN_LIFT), cfg.PEN_SPEED)
-        yield from self.to(x, y, self.height(x, y, -self.press), cfg.PEN_SPEED)
-        # With the pen on the paper only the base keeps learning: the others would learn to push.
-        path = [(px, py, self.height(px, py, -self.press)) for px, py in line]
-        yield from self.along(path, cfg.PEN_SPEED, learn=(0,))
-        yield from self.to(end_x, end_y, self.height(end_x, end_y, cfg.PEN_LIFT))
+        yield from self.to(x, y, self.height(x, y, 3), cfg.PEN_SPEED)
+        yield from self.to(x, y, self.height(x, y, -self.press), cfg.PEN_SPEED, learn=())
+        # The pen stops at the paper, which shows how high it really is. Aim to press half as deep as allowed.
+        yield from self.hold(0.25)
+        found = self.position()[2] - self.height(x, y, -self.press / 2)
+        self.paper_shift = clamp(self.paper_shift + clamp(found / 2, -2, 2), *self.shifts)
+        self.down = True
+        try:
+            yield from self.trace(line)
+        finally:
+            self.down = False
+        x, y, _ = self.end()
+        yield from self.to(x, y, self.height(x, y, 3), cfg.PEN_SPEED, learn=())
+        yield from self.to(x, y, self.height(x, y, cfg.PEN_LIFT))
+
+    def trace(self, line):
+        """Follow a line with the pen on the paper."""
+        path = pace([(x, y, self.height(x, y, -self.press)) for x, y in line], cfg.PEN_SPEED)
+        if None in [self.joints(*p) for p in path]:
+            raise ArmError("That's out of the arm's reach.")
+        ahead = next((q for q in line if math.dist(q, line[0]) > 1.5), line[-1])
+        way = [int(ahead[k] > line[0][k]) for k in (0, 1)]
+        turn = list(path[0][:2])            # the furthest the line has gone that way
+        aim = np.zeros(2)                   # what's being added now
+        past = deque(maxlen=50)
+        heard, off = self.link.joints_time, 0.0
+        for x, y, z in path:
+            for k, v in enumerate((x, y)):
+                change = (v - turn[k]) * (1 if way[k] else -1)
+                if change < -0.15:
+                    way[k] = 1 - way[k]
+                if change > 0 or change < -0.15:
+                    turn[k] = v
+            for _ in range(round(cfg.PEN_WAIT / PERIOD)):
+                goal = np.array([self.drag[k][way[k]] for k in (0, 1)])
+                aim += np.clip(goal - aim, -40 * PERIOD, 40 * PERIOD)
+                self.step(self.joints(x + aim[0], y + aim[1], z) or self.joints(x, y, z))
+                past.append((time.monotonic(), (x, y), tuple(way)))
+                yield
+                if self.link.joints_time > heard:
+                    heard = self.link.joints_time
+                    seen = [p for p in past if p[0] <= heard - cfg.REPORT_DELAY][-3:]
+                    if len(seen) == 3:
+                        miss = [a - b for a, b in zip(seen[-1][1], self.position())]
+                        off = math.hypot(*miss)
+                        for k in (0, 1):
+                            if all(p[2][k] == way[k] for p in seen):    # only while it keeps going the same way
+                                # Chasing the last half mm would make it stick, jump and wobble.
+                                more = 0.15 * (miss[k] - clamp(miss[k], -0.5, 0.5))
+                                self.drag[k][way[k]] = clamp(self.drag[k][way[k]] + more, -15, 15)
+                if off < cfg.PEN_OFF:
+                    break
+
+    def finish(self):
+        self.link.send(strength_cmd(1, 16))     # the arm's usual setting

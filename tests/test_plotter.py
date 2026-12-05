@@ -8,6 +8,7 @@ from roarm_hand.kinematics import points
 from roarm_hand.link import ArmError
 from roarm_hand.plotter import READY, Plotter, pace
 from roarm_hand.sim import FakeArm, SimLink
+from sticky import StickyArm
 
 PAPER = -60.0       # height of the gripper when the pen touches
 TOUCHES = [(200, -55, PAPER), (200, 55, PAPER), (270, 0, PAPER)]
@@ -66,6 +67,33 @@ def test_draws_accurately_despite_sag_and_friction(plotter):
     assert np.ptp(around) > 1.95 * math.pi      # the pen stayed down all the way round
     assert ink[:, 2].min() > PAPER - cfg.PEN_PRESS - 2
     assert tip(arm)[2] > PAPER + cfg.PEN_LIFT - 3
+
+
+@pytest.mark.parametrize("too_low", [0, 4])
+@pytest.mark.parametrize("arm", [dict(), dict(friction=(150, 70, 60, 30, 25, 20), grip=0.6)], ids=["sticky", "stickier"])
+def test_small_letters_keep_their_shape_on_a_sticky_arm(clock, arm, too_low):
+    """Even if the paper is higher than the set-up said, so that the pen presses too hard."""
+    link = SimLink(StickyArm(PAPER, **arm))
+    link.delay = 0.05
+    p = Plotter(link)
+    run(p.get_ready())
+    p.set_paper([(x, y, PAPER - too_low) for x, y, _ in TOUCHES])
+    run(p.practice())
+    link.arm.ink.clear()
+    letters = []
+    for y in (45, 20, -5, -30):     # o and u, 8 mm wide
+        ring = [(235 + 6 * math.cos(a), y + 4 * math.sin(a)) for a in np.linspace(0, 2 * math.pi, 40)]
+        cup = [(255 - 7 * math.sin(a), y + 4 * math.cos(a)) for a in np.linspace(0, math.pi, 30)]
+        letters += [ring, cup]
+    for letter in letters:
+        run(p.draw(letter))
+    wanted, ink = np.vstack(letters), np.array(link.arm.ink)[::5]
+    off = np.linalg.norm(ink[:, None] - wanted[None], axis=2)
+    assert np.median(off.min(axis=1)) < 1.2 and np.percentile(off.min(axis=1), 95) < 3
+    assert np.percentile(off.min(axis=0), 95) < 2.5         # nothing missing
+    assert np.median(link.arm.force[-5000:]) < 1.5          # and it doesn't press harder and harder
+    p.finish()
+    assert link.arm.strength[0] == 16
 
 
 def test_refuses_what_it_cannot_reach_before_moving(plotter):
