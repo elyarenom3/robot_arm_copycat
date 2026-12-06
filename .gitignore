@@ -11,3 +11,4 @@ camera_calibration.json
 table_calibration.json
 circles_log*.json
 slow_log.json
+markers.pdf

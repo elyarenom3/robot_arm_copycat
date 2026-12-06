@@ -12,7 +12,7 @@ Steer a Waveshare RoArm-M3 robot arm with your hand, using a webcam. [MediaPipe]
 | moves towards / away from the camera | reaches out / pulls back, as many times as far |
 | leaves the picture | holds still |
 
-It can also [draw with a pen](#draw-with-a-pen): you draw or write in a window, and the arm copies it onto paper.
+With a camera above the table, it can also [pick things up by itself](#pick-things-up-by-itself): steer the gripper near a thing with a printed marker on it and press G. And it can [draw with a pen](#draw-with-a-pen): you draw or write in a window, and the arm copies it onto paper.
 
 ## Set up
 
@@ -83,6 +83,7 @@ To pick something up, swing the arm over it, then press F (fine). From then on t
 | Key | Does |
 | --- | --- |
 | SPACE | start or pause |
+| G | with `--table-camera`, pick up the marked thing nearest the gripper; G or SPACE stops it ([see below](#pick-things-up-by-itself)) |
 | F | fine: the arm moves half as far for picking things up; press again for full scale |
 | H | go back to the start pose, then pause (the gripper keeps hold of anything in it) |
 | W / S | tilt the gripper up / down |
@@ -101,6 +102,7 @@ To pick something up, swing the arm over it, then press F (fine). From then on t
 | `--ip 192.168.4.1` | use the arm's WiFi instead of USB |
 | `--side-camera 1` | a second camera looking at your hand from the side, for exact in and out; see below |
 | `--side-flip` | the side camera is on your left; not needed once `python check.py side` has measured it |
+| `--table-camera 2` | a camera above the table, for picking things up with G; see below |
 
 ## Exact in and out with an iPhone
 
@@ -141,6 +143,42 @@ One webcam can only guess how far away your hand is from how big your palm looks
 A small picture in the top right of the video shows what the iPhone sees, whether it sees your hand, and how many pictures a second it sends. If the iPhone also sees another hand, it goes by the one that moves with the hand the Mac's camera sees, and greys out the other. It can only tell them apart once you move your hand 10 to 15 cm, so until then it may go by the wrong one; then it makes up for it. If none of the hands it sees moves with yours, it says "side: not your hand". If it loses your hand, the arm goes by how big your palm looks to the Mac's camera until it sees your hand again. The iPhone's picture can arrive a little later than the Mac's, so in and out can lag a moment behind left, right, up and down.
 
 If it often loses your hand, turn your palm a little towards the iPhone, or move it further away so your whole hand stays in its picture. What both cameras saw in the last 2 minutes is saved in `last_follow.json` when you quit, which helps to find out what went wrong.
+
+## Pick things up by itself
+
+A camera above the table finds printed markers: one on the gripper, and one on top of each thing to pick up. Steer the gripper near a thing and press G. The arm points the jaws down over it, lines them up by what the camera sees, goes down, grips it, lifts it, and hands back to your hand. The jaws then stay shut until you make a fist; opening your hand lets go.
+
+1. **Put a camera above the table.** Any USB webcam will do, or an iPhone (but then not also as the side camera). Fix it 50 to 80 cm above the table, looking down at where the arm reaches in front of it, as straight down as you can: things far off to one side of its picture come out a little less exactly. It mustn't move once it's measured. `python check.py cameras` shows its number.
+2. **Print the markers.**
+
+   ```bash
+   python check.py markers
+   ```
+
+   That makes `markers.pdf`. Print it at 100% (actual size, not fit to page), and check the line at the top is 100 mm long. Cut out marker 0 with its white edge, and tape it flat on the gripper where it faces up when the gripper points straight down and nothing covers it. Stick the others flat on top of the things to pick up, square with their sides, one each. Things should be at least 2 cm tall, with a flat top, and narrower than the open jaws.
+3. **Measure where the camera is.** Clear the table under the arm, keep a hand on its power switch, and run:
+
+   ```bash
+   python check.py table --table-camera 2
+   ```
+
+   With the gripper pointing down, the arm takes its marker to 30 places while the camera watches, which takes about a minute and a half. From that it works out where the camera is, how wide it sees, and where the marker is on the gripper, and saves it in `table_calibration.json`. Measure again whenever the camera or the gripper's marker moves.
+4. **Show it how to grip**, once:
+
+   ```bash
+   python check.py teach --table-camera 2
+   ```
+
+   The arm holds the jaws open, low over the table in front of it. Put a marked thing between them, where they should close on it, and press SPACE. The arm moves out of the way, looks where the thing is, and from then on grips every thing the same way. Without this, it puts the jaws' tips 15 mm below the middle of the marker, which may not suit your gripper.
+5. **Pick things up.**
+
+   ```bash
+   python hand_follow.py --table-camera 2
+   ```
+
+   The small picture at the bottom left shows what the camera above the table sees, with the markers it finds outlined. Steer the gripper near a marked thing and press G: it picks up the nearest one. The video shows what it's doing. SPACE or G stops it, and the arm holds still. Afterwards your hand steers again, with the thing in the jaws: make a fist to take over the jaws, then open your hand to let go.
+
+It lines up until the camera sees the jaws within 1.5 mm of where they should be, from above, and checks again 2 cm above the thing before going down the last bit. In tests with a pretend arm that sags and bends by up to a centimetre, the jaws' tips ended within 2 mm of where they should grip. Height is less exact, as the camera judges it from how big the markers look, so the jaws may grip a few mm higher or lower. The `PICK_` settings in `roarm_hand/config.py` set how wide the jaws open, how low they go and how fast.
 
 ## Draw with a pen
 
@@ -208,6 +246,7 @@ The torch is whatever is plugged into the arm's 12 V light port.
 - The arm only goes where it can reach, and the gripper stays about 5 cm above the surface the arm stands on, except when drawing. To pick up flatter things, lower `HEIGHT` in `roarm_hand/config.py`.
 - It doesn't know about objects, walls or people. Keep half a metre clear around it, and keep your face and other hand away.
 - If something blocks it, it pauses itself, but it can push hard for a moment first.
+- Picking things up, it moves by itself, down to about 14 mm above the table (`PICK_FLOOR`). SPACE stops it.
 - To stop it, press SPACE with the video window in front, or turn off its power. Without power the arm drops, so support it.
 
 ## If something's wrong
@@ -230,6 +269,11 @@ The torch is whatever is plugged into the arm's 12 V light port.
 | The USB disconnects partway through | plug the arm straight into the laptop, not through a hub or dock, with a short data cable, and check the 12 V supply is the arm's own |
 | The gripper doesn't fully open or close | run `python check.py camera` and use the numbers it suggests |
 | The arm moves the opposite way to you | add `--facing-me`, or take it off |
+| "The table camera can't see anything marked to pick up" | the small picture at the bottom left outlines the markers it finds. A marker must be flat, in good light, not covered by the arm, and printed at the right size (`MARKER` in `roarm_hand/config.py`) |
+| "can't see the gripper's marker, so going by the arm alone" | the arm or a shadow covers marker 0 from where the camera is; it picks things up anyway, but less exactly |
+| "The table camera sees the gripper ... mm from where the arm says it is" | the camera or the gripper's marker moved: `python check.py table` again |
+| "The jaws closed without getting hold of ..." | the thing moved, or the jaws went down in the wrong place: `python check.py teach` again |
+| `python check.py table` says it doesn't fit the arm's movements | the gripper's marker isn't flat or firmly taped, or the camera moved while it measured |
 | Lines starting with `I0000`, `W0000`, `E0000` or `INFO` | nothing, MediaPipe prints these when it starts |
 
 ## How it works
@@ -249,6 +293,8 @@ The torch is whatever is plugged into the arm's 12 V light port.
 | `roarm_hand/sim.py` | the pretend arm |
 | `roarm_hand/side.py` | reads a second camera looking from the side |
 | `roarm_hand/calibration.py` | how the cameras stand, as `python check.py side` measured it |
+| `roarm_hand/table.py` | finds the markers the camera above the table sees, where it is, and where things are |
+| `roarm_hand/pick.py` | the arm picking things up by itself, and measuring the table camera |
 | `roarm_hand/display.py` | draws on the video |
 
 The joint angles are worked out here, not on the arm, because the arm's own coordinate commands don't check that a point is reachable. The hand photos in `tests/data` come from MediaPipe's public test images.

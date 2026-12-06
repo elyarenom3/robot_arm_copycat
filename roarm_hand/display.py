@@ -3,15 +3,18 @@
 import math
 
 import cv2
+import numpy as np
 
 from . import config as cfg
-from .follower import FOLLOWING, HOMING
+from .follower import FOLLOWING, HOMING, ROUTINE
 from .hand import distance, framing, scale
 from .kinematics import points
+from .table import GRIPPER
 
 BONES = [(0, 1), (1, 2), (2, 3), (3, 4), (0, 5), (5, 6), (6, 7), (7, 8), (5, 9), (9, 10), (10, 11), (11, 12),
          (9, 13), (13, 14), (14, 15), (15, 16), (13, 17), (17, 18), (18, 19), (19, 20), (0, 17)]
 WHITE, GREY, GREEN, ORANGE, RED = (255, 255, 255), (170, 170, 170), (0, 220, 0), (0, 170, 255), (60, 60, 255)
+BLUE = (255, 200, 0)
 
 
 def text(frame, words, x, y, color=WHITE, size=0.5, thick=1):
@@ -89,15 +92,40 @@ def draw_side(frame, hands, judged, picture, fps, width=192, top=92):
     text(frame, words, w - width - 4, top + 15, color, 0.45)
 
 
-def draw(frame, follower, hand, fps, gripper_only=False, facing_me=False, side=None, gain=None, fine=False):
+def draw_table(frame, picture, found, fps, width=192):
+    """What the camera above the table sees, small, in the bottom left corner, with the markers it finds."""
+    h, w = frame.shape[:2]
+    if picture is None:
+        return
+    picture = picture.copy()
+    thick = max(2, picture.shape[1] // 250)
+    for number, corners in found.items():
+        color = ORANGE if number == GRIPPER else GREEN
+        cv2.polylines(picture, [np.round(corners).astype(np.int32)], True, color, thick, cv2.LINE_AA)
+        text(picture, "gripper" if number == GRIPPER else f"#{number}", int(corners[:, 0].min()),
+             int(corners[:, 1].min()) - 3 * thick, color, thick / 2.5, thick)
+    small = cv2.resize(picture, (width, round(width * picture.shape[0] / picture.shape[1])))
+    bottom = h - 26 - 20
+    frame[bottom - small.shape[0]:bottom, 8:8 + width] = small
+    things = sum(1 for n in found if n != GRIPPER)
+    words = f"table: {things} thing{'' if things == 1 else 's'}" + (", gripper" if GRIPPER in found else "")
+    shade(frame, 8, bottom, 8 + width, bottom + 20)
+    text(frame, words + f", {fps:.0f} fps", 12, bottom + 15, GREEN if things else ORANGE, 0.45)
+
+
+def draw(frame, follower, hand, fps, gripper_only=False, facing_me=False, side=None, gain=None, fine=False,
+         table=None):
     """side: (hands, judged, picture, fps) from the side camera, if there is one; see draw_side. gain: how many
-    times as far as your hand the gripper moves. fine: it's been cut down for picking things up."""
+    times as far as your hand the gripper moves. fine: it's been cut down for picking things up. table:
+    (picture, markers found, fps) from the camera above the table, if there is one."""
     h, w = frame.shape[:2]
     if hand:
         draw_hand(frame, hand)
     shade(frame, 0, 0, w, 84)
     shade(frame, 0, h - 26, w, h)
-    if follower.state == FOLLOWING:
+    if follower.state == ROUTINE:
+        text(frame, follower.routine.title, 10, 28, BLUE, 0.75, 2)
+    elif follower.state == FOLLOWING:
         text(frame, "GRIPPER FOLLOWING" if gripper_only else "FOLLOWING", 10, 28, GREEN, 0.75, 2)
     elif follower.state == HOMING:
         text(frame, "MOVING TO START", 10, 28, ORANGE, 0.75, 2)
@@ -109,18 +137,29 @@ def draw(frame, follower, hand, fps, gripper_only=False, facing_me=False, side=N
         away = distance(hand.size, hand.aspect) / 10
         text(frame, f"hand: {words}  ({hand.openness:.2f}; closed below {cfg.FIST}, open above {cfg.OPEN})"
                     f"   {away:.0f} cm away" + (f", arm moves x{gain:.1f}" if gain else ""), 10, 52)
-    if fine:
-        text(frame, "FINE", w - 200, 28, GREEN, 0.7, 2)
     else:
         text(frame, "no hand in view, so the arm holds still", 10, 52, ORANGE)
+    if fine:
+        text(frame, "FINE", w - 200, 28, GREEN, 0.7, 2)
     if follower.light:
         text(frame, "TORCH ON", w - 130, 28, (0, 255, 255), 0.7, 2)
     advice = framing(hand) if hand else ""
-    text(frame, follower.message or advice or f"{fps:.0f} fps", 10, 74,
-         RED if follower.message else ORANGE if advice else GREY, 0.45)
+    if follower.message:
+        status, color = follower.message, RED
+    elif follower.state == ROUTINE:
+        status, color = follower.routine.message + "   (SPACE stops it)", WHITE
+    elif advice:
+        status, color = advice, ORANGE
+    elif follower.holding:
+        status, color = "holding it: make a fist to take over, then open your hand to let go", GREEN
+    else:
+        status, color = f"{fps:.0f} fps", GREY
+    text(frame, status, 10, 74, color, 0.45)
     if side:
         draw_side(frame, *side)
+    if table:
+        draw_table(frame, *table)
     if follower.link.joints:
         draw_arm(frame, follower.link.joints, w - 375, h - 26 - 125, 125, facing_me)
-    text(frame, "SPACE start/pause   F fine   H home   W/S tilt   A/D turn jaws   L torch   Q quit", 10, h - 9, GREY,
-         0.45)
+    keys = "SPACE start/pause   " + ("G pick up   " if table else "") + "F fine   H home   W/S tilt   A/D turn jaws   "
+    text(frame, keys + "L torch   Q quit", 10, h - 9, GREY, 0.45)

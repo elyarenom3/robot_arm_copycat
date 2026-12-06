@@ -9,35 +9,55 @@ from pathlib import Path
 
 import cv2
 
-from roarm_hand import calibration
+from roarm_hand import calibration, table
 from roarm_hand import config as cfg
 from roarm_hand.display import draw
-from roarm_hand.follower import FOLLOWING, HOMING, Follower
+from roarm_hand.follower import FOLLOWING, HOMING, PAUSED, ROUTINE, Follower
 from roarm_hand.hand import HandTracker, Mapper, PeaceSwitch
 from roarm_hand.link import ArmError, HttpLink, SerialLink
+from roarm_hand.pick import Pick, nearest
 from roarm_hand.side import SideCamera
 from roarm_hand.sim import SimLink
+from roarm_hand.table import Table, TableCamera
 
 WINDOW = "RoArm-M3 hand follow"
 LOG = Path(__file__).with_name("last_follow.json")   # what the cameras saw in the last 2 minutes, to find problems with
 
 
-def open_camera(source, side=False):
+def open_camera(source, side=False, size=(640, 480), what="the side view"):
     cap = cv2.VideoCapture(int(source) if source.isdigit() else source)
-    cap.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
-    cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
+    cap.set(cv2.CAP_PROP_FRAME_WIDTH, size[0])
+    cap.set(cv2.CAP_PROP_FRAME_HEIGHT, size[1])
     cap.set(cv2.CAP_PROP_FPS, 60)       # less delay, on cameras that can
     if not cap.isOpened():
         if side:
-            raise SystemExit(f"Couldn't open camera {source} for the side view. Lock the iPhone and stand it still "
-                             "near the Mac, then run python check.py cameras to see which number it is.")
+            raise SystemExit(f"Couldn't open camera {source} for {what}. If it's an iPhone, lock it and stand it "
+                             "still near the Mac. python check.py cameras shows which number each camera is.")
         raise SystemExit("Couldn't open the camera. Allow camera access for your terminal in System Settings > "
                          "Privacy & Security > Camera, then restart the terminal. Or try --camera 1.")
     return cap
 
 
-def run(link, cap, args, side_cap=None):
-    """side_cap: a second camera looking at your hand from the side, if there is one."""
+def open_table_camera(source):
+    """The camera above the table, at the picture size it was measured at, and that measurement."""
+    cal = table.load()
+    if cal is None:
+        raise SystemExit("Measure where the table camera is first:  python check.py table --table-camera "
+                         f"{source}\nSee README.md, Picking things up.")
+    if cal.camera != source:
+        print(f"The table camera was measured as camera {cal.camera}, not {source}. If that's the same camera with "
+              "a new number, carry on; otherwise run python check.py table again.")
+    cap = open_camera(source, side=True, size=cal.size, what="the table")
+    size = (round(cap.get(cv2.CAP_PROP_FRAME_WIDTH)), round(cap.get(cv2.CAP_PROP_FRAME_HEIGHT)))
+    if size != tuple(cal.size) and size != (0, 0):
+        raise SystemExit(f"The table camera sends {size[0]}x{size[1]} pictures, but was measured at "
+                         f"{cal.size[0]}x{cal.size[1]}. Run python check.py table again.")
+    return cap, cal
+
+
+def run(link, cap, args, side_cap=None, table_cap=None, table_cal=None):
+    """side_cap: a second camera looking at your hand from the side, if there is one. table_cap: a camera above
+    the table, for picking things up, and table_cal how it stands."""
     tracker = HandTracker()
     cal = calibration.load()
     if cal and cal.fov and cal.camera == args.camera:
@@ -55,6 +75,12 @@ def run(link, cap, args, side_cap=None):
     peace = PeaceSwitch()
     follower = Follower(link, args.speed, args.gripper_only)
     follower.start()
+    seen_table = Table(table_cal)
+    above = TableCamera(table_cap, seen_table) if table_cap is not None else None
+    if above:
+        above.start()
+        print(f"Using the table camera's measurement from {table_cal.when}: {table_cal.describe()}."
+              + ("" if table_cal.grip else " Teach it how to grip with python check.py teach, for the best grip."))
     cv2.namedWindow(WINDOW)
     print("Ready. Click the video window, show your hand, and press SPACE to start.")
     start = last = time.monotonic()
@@ -99,7 +125,8 @@ def run(link, cap, args, side_cap=None):
             fps = 0.9 * fps + 0.1 / max(now - last, 1e-3)
             last = now
             draw(frame, follower, hand, fps, args.gripper_only, args.facing_me,
-                 (sides, judged, side_picture, side.fps) if side else None, mapper.moves(), mapper.fine)
+                 (sides, judged, side_picture, side.fps) if side else None, mapper.moves(), mapper.fine,
+                 (above.frame, seen_table.latest(), above.fps) if above else None)
             cv2.imshow(WINDOW, frame)
 
             key = cv2.waitKey(1) & 0xFF
@@ -110,6 +137,11 @@ def run(link, cap, args, side_cap=None):
                 follower.toggle()
             elif key == ord("f"):
                 mapper.fine = not mapper.fine
+            elif key == ord("g") and above:
+                if follower.state == ROUTINE:
+                    follower.ask(PAUSED)
+                else:
+                    pick_up(follower, seen_table, table_cal, now)
             elif key == ord("l"):
                 follower.toggle_light()
             elif key == ord("h"):
@@ -125,12 +157,27 @@ def run(link, cap, args, side_cap=None):
         if side:
             side.stop()
             side_cap.release()
+        if above:
+            above.stop()
+            table_cap.release()
         LOG.write_text(json.dumps({"args": vars(args),
                                    "columns": ["time", "front", "side", "target", "state", "side fps"],
                                    "hand": ["x", "y", "size", "openness", "aspect", "side: whose"],
                                    "frames": list(log)}))
         cv2.destroyAllWindows()
         print("Stopped. The arm holds its position.")
+
+
+def pick_up(follower, seen_table, cal, now):
+    """Pick up the marked thing nearest the gripper, then carry on as before."""
+    thing = nearest(seen_table.things(now), follower.link.joints, cal) if follower.link.joints else None
+    if thing is None:
+        follower.message = "The table camera can't see anything marked to pick up."
+        print(follower.message)
+        return
+    follower.message = ""
+    then = FOLLOWING if follower.state == FOLLOWING else PAUSED
+    follower.perform(lambda start, period: Pick(start, period, follower.link, seen_table, cal, thing), then)
 
 
 def seen(hand):
@@ -156,6 +203,9 @@ def parse_args(argv=None):
                     help="a second camera, such as an iPhone, looking at your hand from the side, for exact depth")
     ap.add_argument("--side-flip", action="store_true",
                     help="the side camera is on your left; not needed once python check.py side has measured it")
+    ap.add_argument("--table-camera", metavar="NUMBER",
+                    help="a camera above the table: G then picks up the marked thing nearest the gripper. Measure "
+                         "where it is first with python check.py table")
     args = ap.parse_args(argv)
     if not 0.1 <= args.speed <= 1.5:
         ap.error("--speed must be between 0.1 and 1.5")
@@ -165,6 +215,10 @@ def parse_args(argv=None):
         ap.error("--side-camera is for reaching in and out, which --no-depth turns off")
     if args.side_camera and args.side_camera == args.camera:
         ap.error("--side-camera must be a different camera from --camera")
+    if args.table_camera and args.table_camera in (args.camera, args.side_camera):
+        ap.error("--table-camera must be a different camera from --camera and --side-camera")
+    if args.table_camera and args.gripper_only:
+        ap.error("picking things up with --table-camera moves the whole arm, so it can't go with --gripper-only")
     return args
 
 
@@ -172,6 +226,7 @@ def main():
     args = parse_args()
     cap = open_camera(args.camera)
     side_cap = open_camera(args.side_camera, side=True) if args.side_camera else None
+    table_cap, table_cal = open_table_camera(args.table_camera) if args.table_camera else (None, None)
     try:
         link = SimLink() if args.dry_run else HttpLink(args.ip) if args.ip else SerialLink(args.serial)
     except ArmError as e:
@@ -181,7 +236,7 @@ def main():
             link.read_joints()
         else:
             link.poll()
-        run(link, cap, args, side_cap)
+        run(link, cap, args, side_cap, table_cap, table_cal)
     except ArmError as e:
         raise SystemExit(str(e))
     finally:

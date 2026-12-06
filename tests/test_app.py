@@ -12,12 +12,15 @@ import pytest
 import check
 import hand_follow
 from roarm_hand import config as cfg
-from roarm_hand import calibration
+from roarm_hand import calibration, pick, table
+from roarm_hand.follower import ROUTINE, Follower
 from roarm_hand.hand import Hand, Mapper, distance, mm_across
 from roarm_hand.kinematics import pose_of
 from roarm_hand.link import SerialLink
 from roarm_hand.plotter import PERIOD
 from roarm_hand.sim import FakeArm, SimLink
+from roarm_hand.table import DOWN, gripper_frame, turned
+from scene import Scene, looking_down
 from test_hand import camera_picture
 
 
@@ -44,6 +47,7 @@ def no_log(monkeypatch, tmp_path):
     """Keeps the tests from replacing the log or the camera calibration of a real run, or using them."""
     monkeypatch.setattr(hand_follow, "LOG", tmp_path / "last_follow.json")
     monkeypatch.setattr(calibration, "PATH", tmp_path / "camera_calibration.json")
+    monkeypatch.setattr(table, "PATH", tmp_path / "table_calibration.json")
     monkeypatch.setattr(cfg, "CAMERA_FOV", cfg.CAMERA_FOV)
 
 
@@ -378,3 +382,117 @@ def test_cameras_check_shows_each_camera_with_its_number(screen, monkeypatch):
     monkeypatch.setattr(cv2, "VideoCapture", Camera)
     assert check.check_cameras(argparse.Namespace())
     assert frames[0].shape[:2] == (240, 640)       # two cameras side by side
+
+
+# ---- picking things up with a camera above the table
+
+class TableCamera:
+    """A camera above the table, drawing what it would see of the fake arm's gripper and of marked things."""
+
+    def __init__(self, arm, camera, things=()):
+        self.scene = Scene(arm, camera, things)
+
+    def read(self):
+        time.sleep(1 / 20)
+        return True, self.scene.picture()
+
+    def get(self, prop):
+        return {cv2.CAP_PROP_FRAME_WIDTH: self.scene.cal.size[0], cv2.CAP_PROP_FRAME_HEIGHT: self.scene.cal.size[1]}[prop]
+
+    def release(self):
+        pass
+
+
+@pytest.fixture
+def quick(monkeypatch):
+    """Moving by itself, quicker than for real."""
+    monkeypatch.setattr(cfg, "PICK_SPEED", 3.0)
+    monkeypatch.setattr(pick, "SETTLE", 0.2)
+    monkeypatch.setattr(pick, "MEASURE", 0.25)
+    places = pick.survey_places()[::2]
+    monkeypatch.setattr(pick, "survey_places", lambda: places)
+
+
+def test_g_picks_up_the_marked_thing_nearest_the_gripper(pty_arm, screen):
+    keys, frames = screen
+    keys.extend(["x"] * 20 + ["g"])
+    link = SerialLink(pty_arm.port)
+    link.read_joints()
+    camera = looking_down()
+    above = TableCamera(pty_arm.arm, camera, [(3, 200.0, 60.0, -96.0, 0.5), (5, 150.0, -150.0, -96.0, 0.0)])
+    front = FakeCamera(["open_hand.jpg"], seconds=8)
+    tips = []
+    original = front.read
+
+    def read():
+        pty_arm.arm.advance()
+        tips.append(gripper_frame(pty_arm.arm.joints)[0])
+        return original()
+
+    front.read = read
+    hand_follow.run(link, front, hand_follow.parse_args(["--table-camera", "2"]), None, above, camera)
+    link.close()
+    # It went over #3, the nearer, with the gripper pointing down and the jaws open.
+    nearest = min(math.hypot(x - 200, y - 60) for x, y, z in tips)
+    assert nearest < 5
+    assert pose_of(pty_arm.arm.joints)["tilt"] == pytest.approx(DOWN, abs=0.05)
+
+
+def test_measures_the_table_camera_and_learns_how_to_grip(pty_arm, monkeypatch, quick, capsys):
+    camera = looking_down()
+    above = TableCamera(pty_arm.arm, camera)
+    monkeypatch.setattr(check, "open_camera", lambda *a, **k: above)
+    made = []
+
+    class Watched(Follower):
+        def __init__(self, *a, **k):
+            super().__init__(*a, **k)
+            made.append(self)
+
+    monkeypatch.setattr(check, "Follower", Watched)
+    shown = (5.0, -3.0, -12.0)
+
+    def wait_key(ms):
+        """SPACE to start, then to say the thing is between the jaws, once it is."""
+        time.sleep(0.02)
+        f = made[-1] if made else None
+        if f and f.state == ROUTINE and getattr(f.routine, "waiting", False):
+            if not above.scene.things:
+                yaw = 0.4
+                x, y, z = above.scene.tips()[0] - turned(yaw) @ shown
+                above.scene.things.append((4, x, y, z, yaw))
+            return ord(" ")
+        return ord(" ") if not (f and f.state == ROUTINE) else 255
+
+    monkeypatch.setattr(cv2, "waitKey", wait_key)
+    monkeypatch.setattr(cv2, "imshow", lambda *a: None)
+    monkeypatch.setattr(cv2, "destroyAllWindows", lambda: None)
+    args = argparse.Namespace(check="table", table_camera="2")
+    link = SerialLink(pty_arm.port)
+    try:
+        assert check.check_table(link, args)
+        cal = table.load()
+        assert cal.focal == pytest.approx(camera.focal, rel=0.02) and cal.camera == "2"
+        assert "Saved in table_calibration.json" in capsys.readouterr().out
+        args.check = "teach"
+        assert check.check_teach(link, args)
+    finally:
+        link.close()
+    grip = table.load().grip
+    assert grip[:2] == pytest.approx(shown[:2], abs=2)
+    assert grip[2] == pytest.approx(shown[2], abs=4)
+    assert "python hand_follow.py --table-camera 2" in capsys.readouterr().out
+
+
+def test_makes_a_sheet_of_markers_at_the_right_size(tmp_path, monkeypatch):
+    monkeypatch.setattr(check, "MARKERS", tmp_path / "markers.pdf")
+    assert check.check_markers(argparse.Namespace())
+    pdf = (tmp_path / "markers.pdf").read_bytes()
+    assert pdf.startswith(b"%PDF-1.4") and pdf.rstrip().endswith(b"%%EOF")
+    assert b"/MediaBox [0 0 595.20 841.92]" in pdf          # A4, so it prints at the right size
+    sheet = check.marker_sheet()
+    found = table.find_markers(cv2.cvtColor(sheet, cv2.COLOR_GRAY2BGR), table.detector())
+    assert sorted(found) == list(range(17))
+    mm = 300 / 25.4
+    assert np.linalg.norm(found[0][0] - found[0][1]) / mm == pytest.approx(cfg.GRIPPER_MARKER, abs=0.2)
+    assert np.linalg.norm(found[5][0] - found[5][1]) / mm == pytest.approx(cfg.MARKER, abs=0.2)

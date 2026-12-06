@@ -19,6 +19,7 @@ from .table import DOWN, SIDE, across_yaw, gripper_frame, reach, roll_for, turne
 LATE = 0.15         # the table camera's pictures show the arm this long ago (seconds)
 SETTLE = 0.5        # time for the arm to stop swaying before it looks (seconds)
 LOOK = 1.5          # the longest it waits for the table camera to see the gripper's marker (seconds)
+MEASURE = 0.5       # how long it watches the gripper's marker at each place it measures from (seconds)
 TRIES = 3           # times it lines up before going on anyway
 FAR_OFF = 40.0      # if the camera sees the gripper further off than this (mm), something is wrong
 UP_CLOSE = 4.0      # close enough up and down (mm): the camera judges height from how big the marker looks, less exactly
@@ -50,9 +51,10 @@ class Routine:
     def steps(self):
         yield from ()
 
-    def go(self, goal, speed=cfg.PICK_SPEED):
+    def go(self, goal, speed=None):
         """To goal (joint angles), starting and stopping smoothly. The gripper's pose changes evenly where it
         can, so it turns without dipping; otherwise the joints glide there together."""
+        speed = speed or cfg.PICK_SPEED
         start, end = pose_of(self.at), pose_of(goal)
         far = max(abs(a - b) for a, b in zip(self.at[:5], goal[:5]))
         count = max(1, math.ceil(max(1.5 * far / speed, abs(goal[5] - self.at[5]) / cfg.JAW_SPEED) / self.period))
@@ -66,9 +68,10 @@ class Routine:
             self.at = joints
             yield joints
 
-    def straight(self, start, end, tilt, roll, grip, speed=cfg.PICK_DOWN):
+    def straight(self, start, end, tilt, roll, grip, speed=None):
         """The jaws' tips in a straight line, starting and stopping smoothly."""
         start, end = np.asarray(start, float), np.asarray(end, float)
+        speed = speed or cfg.PICK_DOWN
         count = max(1, math.ceil(1.5 * np.linalg.norm(end - start) / speed / self.period))
         path = [reach(*(start + (end - start) * smooth(k / count)), tilt, roll, grip) for k in range(1, count + 1)]
         if None in path:
@@ -224,7 +227,7 @@ class Survey(Routine):
             yield from self.go(joints)
             yield from self.hold(SETTLE)
             since = time.monotonic() + LATE
-            yield from self.hold(LATE + 0.5)
+            yield from self.hold(LATE + MEASURE)
             corners, count = self.table.gripper_since(since)
             if count >= 3:
                 self.samples.append((list(self.link.joints), corners))
@@ -245,6 +248,7 @@ class Teach(Routine):
         super().__init__(start, period, link)
         self.table, self.cal = table, cal
         self.ready = False          # set once the thing is in place
+        self.waiting = False        # for that
         self.grip = None
 
     def steps(self):
@@ -262,8 +266,10 @@ class Teach(Routine):
         tips = spot + fix + (off if off is not None else 0.0)       # where they really are
         jaws = across_yaw(self.at[0], self.at[4], self.cal.turn)
         self.message = "put a thing between the jaws where they should grip it, then press SPACE"
+        self.waiting = True
         while not self.ready:
             yield self.at
+        self.waiting = False
         self.message = "moving out of the way to look at it"
         yield from self.straight(spot + fix, above + fix + [0, 0, 40], DOWN, roll, cfg.PICK_OPEN)
         away = reach(*(above + [0, 0, 40]), DOWN, roll, cfg.PICK_OPEN)

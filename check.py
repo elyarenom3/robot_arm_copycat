@@ -8,6 +8,12 @@
     python check.py gripper     only the gripper moves
     python check.py move        the whole arm makes small, slow moves
 
+And for picking things up with a camera above the table (python hand_follow.py --table-camera N, then G):
+
+    python check.py markers     makes markers.pdf, the markers to print
+    python check.py table       the arm carries the gripper's marker around, to measure where the camera is
+    python check.py teach       shows it how the jaws should sit round a thing to grip it
+
 And for drawing with a pen:
 
     python check.py circles     circles in the air, each with different motor settings, to see which is smoothest
@@ -19,21 +25,24 @@ import json
 import math
 import statistics
 import time
+import zlib
 from pathlib import Path
 
 import cv2
 import numpy as np
 
 from hand_follow import open_camera
-from roarm_hand import calibration
+from roarm_hand import calibration, table
 from roarm_hand import config as cfg
 from roarm_hand.calibration import Calibration
-from roarm_hand.display import draw_hand, text
-from roarm_hand.follower import FOLLOWING, PAUSED, Follower
+from roarm_hand.display import BLUE, GREEN, ORANGE, RED, WHITE, draw_hand, shade, text
+from roarm_hand.follower import FOLLOWING, PAUSED, ROUTINE, Follower
 from roarm_hand.hand import HandTracker, Mapper, distance, framing, mm_across
 from roarm_hand.kinematics import points, pose_of
 from roarm_hand.link import ArmError, HttpLink, SerialLink, grip_cmd, joints_cmd, strength_cmd
+from roarm_hand.pick import Survey, Teach, survey_places
 from roarm_hand.plotter import ALL, PERIOD, READY, Plotter, pace
+from roarm_hand.table import GRIPPER, Table, TableCamera
 
 WINDOW = "Hand check"
 MOVE_TIME = 3.0     # seconds for each move in check_move
@@ -45,6 +54,8 @@ SIDE_STEPS = [      # the parts of check_side: (name, what to do, seconds)
     ("up_down", "move your hand up and down, 3 times", 6.0),
 ]
 PAUSE = 1.5         # seconds between announcing a move and making it
+MARKERS = Path(__file__).with_name("markers.pdf")
+TABLE_SIZE = (1280, 720)        # pictures from the camera above the table: more pixels place things more exactly
 CIRCLES_LOG = Path(__file__).with_name("circles_log.json")
 SLOW_LOG = Path(__file__).with_name("slow_log.json")
 STEPS = 4096 / (2 * math.pi)    # motor steps in a radian
@@ -382,6 +393,237 @@ def check_side(args):
     return ok
 
 
+# ---- picking things up
+
+def check_markers(args):
+    """A sheet of markers to print: one for the gripper, and some for things to pick up."""
+    write_pdf(MARKERS, marker_sheet(), 300)
+    print(f"Made {MARKERS.name}. Print it at 100% (actual size, not fit to page), then check:\n"
+          f"  - the line at the top is 100 mm long, so the markers are {cfg.GRIPPER_MARKER:.0f} mm (the gripper's)\n"
+          f"    and {cfg.MARKER:.0f} mm across, black edge to black edge. If not, set GRIPPER_MARKER and MARKER\n"
+          "    in roarm_hand/config.py to what they measure.\n"
+          "  - Cut out marker 0 with its white edge and tape it flat on the gripper, where it faces up when the\n"
+          "    gripper points straight down and nothing covers it.\n"
+          "  - Stick one of the others flat on top of each thing to pick up, square with its sides.\n"
+          "Then:  python check.py table --table-camera N")
+    return True
+
+
+def marker_sheet(dpi=300):
+    """An A4 page (greyscale) of markers: the gripper's, then numbered ones for things."""
+    mm = dpi / 25.4
+    page = np.full((round(297 * mm), round(210 * mm)), 255, np.uint8)
+    markers = cv2.aruco.getPredefinedDictionary(table.DICTIONARY)
+
+    def write(words, x, y, size=1.4):
+        cv2.putText(page, words, (round(x * mm), round(y * mm)), cv2.FONT_HERSHEY_SIMPLEX, size, 0, 3, cv2.LINE_AA)
+
+    def put(number, x, y, size):
+        side = round(size * mm)
+        page[round(y * mm):round(y * mm) + side, round(x * mm):round(x * mm) + side] = \
+            cv2.aruco.generateImageMarker(markers, number, side, borderBits=1)
+
+    write("Markers for picking things up. Print at 100%: this line must be 100 mm long.", 15, 15, 1.2)
+    cv2.line(page, (round(15 * mm), round(22 * mm)), (round(115 * mm), round(22 * mm)), 0, 4)
+    for tick in range(0, 101, 10):
+        cv2.line(page, (round((15 + tick) * mm), round(20 * mm)), (round((15 + tick) * mm), round(24 * mm)), 0, 3)
+    put(table.GRIPPER, 20, 35, cfg.GRIPPER_MARKER)
+    write(f"0: for the gripper ({cfg.GRIPPER_MARKER:.0f} mm)", 60, 45)
+    write("tape it flat, facing up when the gripper points down", 60, 55, 1.1)
+    spacing = cfg.MARKER + 22
+    for i in range(16):
+        x, y = 20 + (i % 4) * spacing, 85 + (i // 4) * spacing
+        put(i + 1, x, y, cfg.MARKER)
+        write(str(i + 1), x, y + cfg.MARKER + 7, 1.2)
+    return page
+
+
+def write_pdf(path, picture, dpi):
+    """A one-page PDF of a greyscale picture, dpi pixels to the inch, so it prints at the right size."""
+    h, w = picture.shape
+    width, height = w * 72 / dpi, h * 72 / dpi
+    data = zlib.compress(picture.tobytes())
+
+    def stream(body, extra=""):
+        return f"<< {extra} /Length {len(body)} >>\nstream\n".encode() + body + b"\nendstream"
+
+    objects = [
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {width:.2f} {height:.2f}] "
+        "/Resources << /XObject << /Im 5 0 R >> >> /Contents 4 0 R >>".encode(),
+        stream(f"q {width:.2f} 0 0 {height:.2f} 0 0 cm /Im Do Q".encode()),
+        stream(data, f"/Type /XObject /Subtype /Image /Width {w} /Height {h} /ColorSpace /DeviceGray "
+                     "/BitsPerComponent 8 /Filter /FlateDecode"),
+    ]
+    out, offsets = b"%PDF-1.4\n", []
+    for number, body in enumerate(objects, 1):
+        offsets.append(len(out))
+        out += f"{number} 0 obj\n".encode() + body + b"\nendobj\n"
+    start = len(out)
+    out += f"xref\n0 {len(objects) + 1}\n0000000000 65535 f \n".encode()
+    out += b"".join(f"{o:010d} 00000 n \n".encode() for o in offsets)
+    out += f"trailer\n<< /Size {len(objects) + 1} /Root 1 0 R >>\nstartxref\n{start}\n%%EOF\n".encode()
+    Path(path).write_bytes(out)
+
+
+def table_window(above, seen, title, words, color=WHITE):
+    """Show what the camera above the table sees, with the markers it finds, and return the key pressed."""
+    picture = above.frame
+    if picture is None:
+        picture = np.zeros((TABLE_SIZE[1], TABLE_SIZE[0], 3), np.uint8)
+    picture = cv2.resize(picture, (960, round(960 * picture.shape[0] / picture.shape[1])))
+    scale = 960 / (above.frame.shape[1] if above.frame is not None else TABLE_SIZE[0])
+    for number, corners in seen.latest().items():
+        mark = ORANGE if number == GRIPPER else GREEN
+        cv2.polylines(picture, [np.round(corners * scale).astype(np.int32)], True, mark, 2, cv2.LINE_AA)
+        text(picture, "gripper" if number == GRIPPER else f"#{number}", int(corners[:, 0].min() * scale),
+             int(corners[:, 1].min() * scale) - 6, mark, 0.6, 2)
+    shade(picture, 0, 0, picture.shape[1], 60)
+    text(picture, title, 10, 25, BLUE, 0.7, 2)
+    text(picture, words, 10, 50, color, 0.55)
+    cv2.imshow(WINDOW, picture)
+    return cv2.waitKey(30) & 0xFF
+
+
+def run_routine(follower, above, seen, make, on_space=None):
+    """Let the arm move by itself, showing the camera above the table, until it's done. Q stops it. Returns the
+    routine, or None if it was stopped or went wrong."""
+    follower.perform(make)
+    began = time.monotonic()
+    while follower.state != ROUTINE and time.monotonic() - began < 5:
+        if table_window(above, seen, "Getting ready", "") in (ord("q"), 27):
+            follower.ask(PAUSED)
+            return None
+    routine = follower.routine
+    while follower.state == ROUTINE:
+        key = table_window(above, seen, routine.title, routine.message + "   (Q stops it)")
+        if key in (ord("q"), 27):
+            follower.ask(PAUSED)
+            time.sleep(0.2)
+            print("Stopped. The arm holds its position.")
+            return None
+        if key == ord(" ") and on_space:
+            on_space(routine)
+    if follower.message:
+        result(False, follower.message)
+        return None
+    return routine
+
+
+def wait_for_space(above, seen, title, words, need=None):
+    """Show the camera above the table until SPACE (True) or Q (False). need(found markers) must be true for
+    SPACE to count."""
+    while True:
+        found = seen.latest()
+        ready = need is None or need(found)
+        key = table_window(above, seen, title, words if ready else "can't see the gripper's marker (orange) yet",
+                           WHITE if ready else ORANGE)
+        if key in (ord("q"), 27):
+            return False
+        if key == ord(" ") and ready:
+            return True
+
+
+def open_table(args, size):
+    if not args.table_camera:
+        raise SystemExit(f"Give the table camera's number, as in: python check.py {args.check} --table-camera 2\n"
+                         "python check.py cameras shows the numbers.")
+    cap = open_camera(args.table_camera, side=True, size=size, what="the table")
+    got = (round(cap.get(cv2.CAP_PROP_FRAME_WIDTH)), round(cap.get(cv2.CAP_PROP_FRAME_HEIGHT)))
+    return cap, got if got != (0, 0) else size
+
+
+def check_table(link, args):
+    cap, size = open_table(args, TABLE_SIZE)
+    seen = Table(None)
+    above = TableCamera(cap, seen)
+    above.start()
+    follower = Follower(link)
+    print(f"The arm will move by itself to {len(survey_places())} places, pointing the gripper down, to show the "
+          "camera above\nthe table its marker. That takes about a minute and a half. Clear the table under the arm, "
+          "and keep a\nhand on its power switch. Click the video window, then press SPACE when the camera sees the "
+          "gripper's marker.")
+    try:
+        if not wait_for_space(above, seen, "Measuring where the table camera is",
+                              "the camera sees the gripper's marker: press SPACE to start, Q to stop",
+                              lambda found: GRIPPER in found):
+            raise SystemExit("Stopped. Nothing was moved.")
+        follower.start()
+        survey = run_routine(follower, above, seen, lambda start, period: Survey(start, period, link, seen))
+    finally:
+        if follower.is_alive():
+            follower.stop()
+        above.stop()
+        cap.release()
+        cv2.destroyAllWindows()
+    if survey is None:
+        return False
+    places = len(survey.samples) + survey.missed
+    if len(survey.samples) < 12:
+        return result(False, f"the camera saw the gripper's marker in only {len(survey.samples)} of {places} places. "
+                             "Put the camera higher, looking down at the arm, and check its marker isn't covered.")
+    cal, each = table.calibrate(survey.samples, size, args.table_camera)
+    old = table.load()
+    if old and old.grip:
+        cal.grip = old.grip
+    print(f"        {cal.describe()}.")
+    ok = result(len(survey.samples) >= places - 3, f"the camera saw the gripper's marker in {len(survey.samples)} of "
+                                                     f"{places} places")
+    ok &= result(cal.error < 2.0, f"what it saw fits the arm's movements within {cal.error:.1f} pixels" +
+                 ("" if cal.error < 2.0 else ": check the gripper's marker is flat and taped down firmly, and that "
+                                             "the camera didn't move, then measure again"))
+    worst = int(np.argmax(each))
+    if each[worst] > 3 * max(cal.error, 0.3):
+        print(f"        Place {worst + 1} was {each[worst]:.1f} pixels out, and was left out.")
+    table.save(cal)
+    print(f"\n        Saved in {table.PATH.name}. Measure again whenever the camera or the gripper's marker moves."
+          + ("" if cal.grip else f"\n        Next, show it how to grip:  python check.py teach --table-camera "
+                                 f"{args.table_camera}"))
+    return ok
+
+
+def check_teach(link, args):
+    cal = table.load()
+    if cal is None:
+        raise SystemExit("Measure where the table camera is first:  python check.py table --table-camera "
+                         f"{args.table_camera or 'N'}")
+    cap, size = open_table(args, cal.size)
+    seen = Table(cal)
+    above = TableCamera(cap, seen)
+    above.start()
+    follower = Follower(link)
+    print("The arm will point the gripper down, low over the table in front of it, with the jaws open. Put a thing "
+          "with a marker\non top between them, where they should grip it, and press SPACE in the video window. "
+          "It then moves out of\nthe way to see where the thing is. Keep a hand on the arm's power switch.")
+
+    def ready(routine):
+        if routine.waiting:
+            routine.ready = True
+
+    try:
+        if not wait_for_space(above, seen, "Teaching a grip", "press SPACE to start, Q to stop"):
+            raise SystemExit("Stopped. Nothing was moved.")
+        follower.start()
+        teach = run_routine(follower, above, seen, lambda start, period: Teach(start, period, link, seen, cal), ready)
+    finally:
+        if follower.is_alive():
+            follower.stop()
+        above.stop()
+        cap.release()
+        cv2.destroyAllWindows()
+    if teach is None:
+        return False
+    if teach.grip is None:
+        return result(False, teach.message)
+    cal.grip = teach.grip
+    table.save(cal)
+    result(True, teach.message)
+    print(f"        Saved in {table.PATH.name}. Pick things up with:  python hand_follow.py --table-camera "
+          f"{args.table_camera}, then G")
+    return True
+
+
 # ---- arm
 
 def check_arm(link, args):
@@ -587,20 +829,22 @@ def check_slow(link, args):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("check", choices=("camera", "cameras", "side", "arm", "gripper", "move", "circles", "slow"))
+    ap.add_argument("check", choices=("camera", "cameras", "side", "arm", "gripper", "move", "markers", "table",
+                                      "teach", "circles", "slow"))
     ap.add_argument("--camera", default="0")
     ap.add_argument("--side-camera")
+    ap.add_argument("--table-camera")
     ap.add_argument("--serial", metavar="PORT")
     ap.add_argument("--ip")
     args = ap.parse_args()
-    cameras = {"camera": check_camera, "cameras": check_cameras, "side": check_side}
+    cameras = {"camera": check_camera, "cameras": check_cameras, "side": check_side, "markers": check_markers}
     if args.check in cameras:
         raise SystemExit(0 if cameras[args.check](args) else 1)
     link = None
     try:
         link = HttpLink(args.ip) if args.ip else SerialLink(args.serial)
-        checks = {"arm": check_arm, "gripper": check_gripper, "move": check_move, "circles": check_circles,
-                  "slow": check_slow}
+        checks = {"arm": check_arm, "gripper": check_gripper, "move": check_move, "table": check_table,
+                  "teach": check_teach, "circles": check_circles, "slow": check_slow}
         ok = checks[args.check](link, args)
     except ArmError as e:
         ok = result(False, str(e))
