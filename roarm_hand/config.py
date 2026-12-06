@@ -56,8 +56,22 @@ PEACE_TIME = 0.5            # hold a peace sign this long to switch the torch
 SAG_SLACK = 0.01            # close enough: about 4 mm at the gripper
 SAG_LIMIT = 0.1             # the most any joint is nudged; 0 turns this off
 
+# Picking things up by itself (G, with --table-camera): a camera above the table finds printed markers
+# (python check.py markers) on top of things and on the gripper.
+MARKER = 25.0               # the printed size of the markers on things, outside edge to outside edge (mm)...
+GRIPPER_MARKER = 30.0       # ...and of the one on the gripper
+PICK_FLOOR = -112.0         # the jaws' tips never go lower than this while picking up, about 14 mm above the table
+PICK_DEPTH = 15.0           # until python check.py teach shows it, how far below the marker the jaws' tips go
+PICK_ABOVE = 70.0           # it lines up this far above where it grips...
+PICK_NEAR = 20.0            # ...and again this far above, before going down the rest of the way
+PICK_CLOSE = 1.5            # lined up once the table camera sees the gripper this close to where it should be (mm)
+PICK_OPEN = 2.2             # how far the jaws open to go round a thing; 1.08 is as wide as they go
+PICK_SPEED = 0.8            # fastest joint speed while it moves by itself (rad/s)
+PICK_DOWN = 30.0            # mm/s going down to a thing and lifting it
+JAW_SPEED = 0.8             # how quickly the jaws close on a thing (rad/s)
+
 # Safety.
-TARGET_TIMEOUT = 0.4        # hold still if there has been no hand in view for this long
+TARGET_TIMEOUT = 0.4       # hold still if there has been no hand in view for this long
 BLOCKED_ERROR = 0.5         # pause if a joint is this far from where it was sent...
 BLOCKED_TIME = 0.5          # ...for this long...
 BLOCKED_LAG = 0.3           # ...at any time in this many seconds before (it's normal to lag a little)

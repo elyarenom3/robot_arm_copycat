@@ -9,7 +9,7 @@ from . import config as cfg
 from .kinematics import HOME, points, pose_of, solve, tilt_at
 from .link import ArmError, grip_cmd, joints_cmd, light_cmd, strength_cmd
 
-PAUSED, FOLLOWING, HOMING = "paused", "following", "going home"
+PAUSED, FOLLOWING, HOMING, ROUTINE = "paused", "following", "going home", "moving by itself"
 JOINT_NAMES = ("base", "shoulder", "elbow", "wrist", "jaws' turning")
 MOVING = ("base", "r", "z", "roll")     # what follows the hand's own speed as well as where it is
 LIMITS = {"base": (-cfg.BASE, cfg.BASE), "r": cfg.REACH, "z": cfg.HEIGHT, "roll": (-cfg.ROLL_LIMIT, cfg.ROLL_LIMIT)}
@@ -120,6 +120,8 @@ class Follower(threading.Thread):
         self.blocked_since = None
         self.history = deque(maxlen=round(hz))     # (when, joints) sent in the last second
         self.anchor = None          # added to the hand's position to give the gripper's (mm: forward, left, up)
+        self.make, self.routine, self.steps, self.after = None, None, None, PAUSED    # see perform
+        self.holding = False        # it picked something up: the jaws stay shut until your hand makes a fist
         self.seen, self.seen_time = {}, None    # the last target, and when it was set
         self.ahead = dict.fromkeys(MOVING, 0.0)     # how fast the target is moving
         self.strong = False
@@ -140,6 +142,13 @@ class Follower(threading.Thread):
         """Switch to PAUSED, FOLLOWING or HOMING. The newest request always wins."""
         with self.lock:
             self.request = state
+
+    def perform(self, make, then=PAUSED):
+        """Move by itself: make(start, period) gives a routine (see pick.py) for the joint angles it starts from
+        and the time between ticks. Afterwards go on as then: FOLLOWING or PAUSED."""
+        with self.lock:
+            self.make, self.after = make, then
+            self.request = ROUTINE
 
     def toggle(self):
         self.ask(FOLLOWING if (self.request or self.state) == PAUSED else PAUSED)
@@ -196,6 +205,8 @@ class Follower(threading.Thread):
             return
         if self.state == HOMING:
             self.home_step(dt)
+        elif self.state == ROUTINE:
+            self.routine_step()
         else:
             self.follow_step(now, dt)
         self.check_blocked(now)
@@ -217,6 +228,11 @@ class Follower(threading.Thread):
             for joint in range(1, 6):
                 self.link.send(strength_cmd(joint, cfg.STRENGTH))
             self.strong = True
+        if request == ROUTINE:
+            self.routine = self.make(start, self.period)
+            self.steps = iter(self.routine)
+            self.state = ROUTINE
+            return
         solved = self.motion.joints()
         usable = solved and max(abs(a - b) for a, b in zip(solved[:5], start[:5])) < 0.02
         if request == HOMING or not usable:
@@ -246,6 +262,18 @@ class Follower(threading.Thread):
             self.anchor = None
             self.state = self.after_home if self.after_home == FOLLOWING else PAUSED
 
+    def routine_step(self):
+        try:
+            joints = next(self.steps)
+        except StopIteration:
+            self.holding = self.routine.held
+            if self.after == FOLLOWING:
+                self.begin(FOLLOWING)
+            else:
+                self.state = PAUSED
+            return
+        self.send(joints)
+
     def follow_step(self, now, dt):
         with self.lock:
             fresh = now - self.target_time < cfg.TARGET_TIMEOUT
@@ -253,6 +281,11 @@ class Follower(threading.Thread):
             stamp = self.target_time
             if "roll" in target:
                 target["roll"] = clamp(target["roll"] + self.offsets["roll"], -cfg.ROLL_LIMIT, cfg.ROLL_LIMIT)
+        if self.holding and "grip" in target:     # until your hand makes a fist and so takes over
+            if target["grip"] >= cfg.GRIP_CLOSED:
+                self.holding = False
+            else:
+                del target["grip"]
         if self.gripper_only:
             target = {k: v for k, v in target.items() if k == "grip"}
         if "hand" in target:
