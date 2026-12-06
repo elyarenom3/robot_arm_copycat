@@ -10,7 +10,7 @@ import pytest
 
 from roarm_hand import config as cfg
 from roarm_hand.follower import Follower, Motion
-from roarm_hand.hand import SEEN, Hand, HandTracker, Mapper, PeaceSwitch, mm_across
+from roarm_hand.hand import SEEN, Hand, HandTracker, Mapper, PeaceSwitch, framing, mm_across
 from roarm_hand.kinematics import HOME
 from roarm_hand.sim import SimLink
 
@@ -87,6 +87,38 @@ def test_moves_as_far_as_the_hand():
     assert place(m, size=0.25)[0] - middle[0] == pytest.approx(0.2 * 497, abs=1)
     half = Mapper(scale=0.5)
     assert place(half, x=0.6) - place(half) == pytest.approx([0, -0.05 * 4 / 3 * 475, 0], abs=0.1)
+
+
+
+def test_fine_moves_the_arm_less_without_jumping_it():
+    m = Mapper(scale=2)
+    middle = place(m)
+    right = place(m, x=0.6)
+    m.fine = True
+    assert m.moves() == 2 * cfg.FINE
+    assert place(m, x=0.6) == pytest.approx(right)          # it carries on from where it is
+    fine = place(m, x=0.7)
+    assert fine - right == pytest.approx((right - middle) * cfg.FINE, abs=0.1)
+    m.fine = False
+    assert place(m, x=0.7) == pytest.approx(fine)
+    assert place(m, x=0.8) - fine == pytest.approx(right - middle, abs=0.1)
+    assert Mapper().moves() is None         # worked out once it sees your hand
+
+def test_says_when_your_hand_is_badly_placed_in_the_picture():
+    def at(x, y, size=0.2):
+        """An open hand with its knuckles at x, y: the wrist below them and the fingertips above."""
+        points = [(x, y)] * 21
+        points[0] = (x, y + size)
+        for tip in (8, 12, 16, 20):
+            points[tip] = (x, y - 0.9 * size)
+        return Hand(points, x, y + size / 5, size, 1.7)
+
+    assert framing(at(0.5, 0.45)) == ""
+    assert "bottom" in framing(at(0.5, 0.74, size=0.17))     # as in a real run, with the palm 77% down
+    assert "top" in framing(at(0.5, 0.15))
+    assert "edge" in framing(at(0.99, 0.45))
+    assert "close" in framing(at(0.5, 0.5, size=0.4))
+    assert framing(Hand([], 0.5, 0.95, 0.2, 1.7)) == ""     # nothing to go by
 
 
 @pytest.mark.parametrize("away", [0.35, 0.5, 0.8])

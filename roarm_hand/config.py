@@ -29,12 +29,13 @@ SCALE = None                # the gripper moves this many mm for each mm your ha
                             # out when you press SPACE, from how far your hand is from the camera, so that your
 SWEEP = 900.0               # hand crossing the picture sends the gripper this far sideways (mm): from one side of
                             # where the arm can turn to the other. Raise it to make the arm move further
+FINE = 0.5                  # F (fine) makes the gripper move this much as far, for picking things up
 PALM = 95.0                 # your palm's length in mm, wrist to the knuckle of your middle finger
 CAMERA_FOV = 65.0           # how wide the camera sees, in degrees. Check with the distance shown on the video
 # Smoothing takes out the shake: (how much it smooths a still hand, how quickly that lets up as your hand
 # moves). Smaller numbers are smoother and laggier.
-SMOOTH = (1.0, 0.03)        # left, right, up and down
-SMOOTH_DEPTH = (0.4, 0.01)  # in and out, which the webcam measures less exactly
+SMOOTH = (0.6, 0.03)        # left, right, up and down; and in and out, with a side camera
+SMOOTH_DEPTH = (0.2, 0.004) # in and out with just the webcam, which measures it less exactly
 SMOOTH_ROLL = (1.0, 0.5)    # tilting your hand sideways
 
 # Speed limits. --speed scales all of them except the gripper's.

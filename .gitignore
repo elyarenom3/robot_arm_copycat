@@ -7,5 +7,6 @@ hand_landmarker.task
 *.part
 last_drawing.json
 last_follow.json
+camera_calibration.json
 circles_log*.json
 slow_log.json

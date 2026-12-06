@@ -12,7 +12,8 @@ import pytest
 import check
 import hand_follow
 from roarm_hand import config as cfg
-from roarm_hand.hand import Hand, distance, mm_across
+from roarm_hand import calibration
+from roarm_hand.hand import Hand, Mapper, distance, mm_across
 from roarm_hand.kinematics import pose_of
 from roarm_hand.link import SerialLink
 from roarm_hand.plotter import PERIOD
@@ -40,8 +41,10 @@ class FakeCamera:
 
 @pytest.fixture(autouse=True)
 def no_log(monkeypatch, tmp_path):
-    """Keeps the tests from replacing the log of a real run."""
+    """Keeps the tests from replacing the log or the camera calibration of a real run, or using them."""
     monkeypatch.setattr(hand_follow, "LOG", tmp_path / "last_follow.json")
+    monkeypatch.setattr(calibration, "PATH", tmp_path / "camera_calibration.json")
+    monkeypatch.setattr(cfg, "CAMERA_FOV", cfg.CAMERA_FOV)
 
 
 @pytest.fixture
@@ -59,7 +62,7 @@ def screen(monkeypatch):
 @pytest.mark.parametrize("extra", [[], ["--gripper-only"]], ids=["whole arm", "gripper only"])
 def test_gripper_opens_and_closes_with_the_hand(pty_arm, screen, extra):
     keys, frames = screen
-    keys.append(" ")
+    keys.extend([" ", "f"])     # F: fine, which leaves the gripper as it is
     link = SerialLink(pty_arm.port)
     link.read_joints()
     camera = FakeCamera(["open_hand.jpg", "fist.jpg", "open_hand.jpg"], seconds=2.5)
@@ -196,8 +199,9 @@ def test_camera_check(screen, monkeypatch, second, passes):
     assert check.check_camera(args) == passes
 
 
-def test_reaches_in_and_out_with_a_side_camera(pty_arm, screen):
+def test_reaches_in_and_out_with_a_side_camera(pty_arm, screen, capsys):
     keys, frames = screen
+    calibration.save(calibration.Calibration(fov=70.0))     # as python check.py side would have
     keys.append(" ")
     link = SerialLink(pty_arm.port)
     link.read_joints()
@@ -226,46 +230,132 @@ def test_reaches_in_and_out_with_a_side_camera(pty_arm, screen):
     assert out["base"] == pytest.approx(before["base"], abs=0.02)      # nothing else moves
     assert out["z"] == pytest.approx(before["z"], abs=2)
     assert frames
+    assert "Using the cameras' calibration" in capsys.readouterr().out and cfg.CAMERA_FOV == 70
 
 
-def seen(forward, right, flip=False, slant=0.0, other=False):
-    """The hand the Mac's camera sees and the side camera's hands, for a hand this far forward and right of
-    where it started (mm). The Mac's camera is 500 mm away and the side camera 400 mm, square on unless
-    slanted. other: the side camera sees another hand too."""
-    away = 500 - forward
-    size = 95 * 4 / 3 / 2 / np.tan(np.radians(cfg.CAMERA_FOV) / 2) / away
-    front = Hand([], 0.5 + right / (4 / 3 * mm_across(size)), 0.5, size, 1.7, aspect=4 / 3)
-    across = (forward + slant * right) * (-1 if flip else 1)
-    side = Hand([], 0.5 + across / (4 / 3 * mm_across(0.2)), 0.5, 0.2, 1.7, aspect=4 / 3)
-    return front, [side] + ([Hand([], 0.3, 0.8, 0.15, 1.4, aspect=4 / 3)] if other else [])
+class Setup:
+    """How the cameras stand, for making up what they'd see. The Mac's camera is 500 mm from the hand, the
+    side camera square on unless slanted (as many mm in and out for each mm sideways), on the right unless
+    flipped, turned about its lens by roll (radians), seeing distances k times too small, and late (seconds).
+    The Mac's camera really sees fov degrees wide."""
+
+    def __init__(self, flip=False, slant=0.0, roll=0.0, k=1.0, late=0.0, fov=cfg.CAMERA_FOV, shake=0.0):
+        """shake: the readings shake as much as a real camera's, times this."""
+        self.flip, self.slant, self.roll, self.k, self.late, self.fov = flip, slant, roll, k, late, fov
+        self.shake, self.rng = shake, np.random.default_rng(1)
+
+    def jitter(self, scale):
+        return self.rng.normal(0, scale * self.shake) if self.shake else 0.0
+
+    def mac(self, forward, right, up):
+        size = cfg.PALM * 4 / 3 / 2 / np.tan(np.radians(self.fov) / 2) / (500 - forward) * (1 + self.jitter(0.02))
+        mm = mm_across(size)
+        return Hand([], 0.5 + right / (4 / 3 * mm) + self.jitter(1 / 640), 0.5 - up / mm + self.jitter(1 / 480),
+                    size, 1.7, aspect=4 / 3)
+
+    def side(self, forward, right, up):
+        across = (forward + self.slant * right) * (-1 if self.flip else 1)
+        c, s = np.cos(self.roll), np.sin(self.roll)
+        x, y = across * c - up * s, across * s + up * c     # in mm, up the picture
+        return Hand([], 0.5 + x / (4 / 3 * 475) + self.jitter(1 / 640), 0.5 - y / 475 + self.jitter(1 / 480),
+                    0.2 * self.k * (1 + self.jitter(0.02)), 1.7, aspect=4 / 3)
 
 
-def moves(flip=False, slant=0.0, missing=0.0, other=0.0):
-    waves = np.sin(np.linspace(0, 6 * np.pi, 60))
-    in_out = [seen(80 * w, 0, flip, slant, i < other * 60) for i, w in enumerate(waves)]
-    sideways = [seen(0, 100 * w, flip, slant) for w in waves]
-    for i in range(int(missing * 60)):
-        in_out[i] = (in_out[i][0], [])
-    return in_out, sideways
+def steps(setup=Setup(), missing=0.0, other=0.0, still_far=False):
+    """What both cameras see in each part of check.py side, 30 times a second: (time, Mac's hand, side's hands).
+    missing: how much of the time the side camera loses the hand moving in and out. other: how much of the time
+    it sees another hand too."""
+    waves = np.sin(np.linspace(0, 6 * np.pi, 180))        # 3 times in 6 seconds
+    moves = {"still": [(0, 0, 0)] * 30, "in_out": [(80 * w, 0, 0) for w in waves],
+             "sideways": [(0, 100 * w, 0) for w in waves], "up_down": [(0, 0, 80 * w) for w in waves]}
+    out = {}
+    for name, where in moves.items():
+        seen = []
+        for i, now in enumerate(where):
+            then = where[max(0, i - round(setup.late * 30))]        # what the side camera shows is late
+            sides = [setup.side(*then)]
+            if name == "in_out" and i < missing * len(where):
+                sides = []
+            if name == "in_out" and i < other * len(where):
+                sides.append(Hand([], 0.3, 0.8, 0.15, 1.4, aspect=4 / 3))
+            seen.append((i / 30, setup.mac(*now), sides))
+        out[name] = seen
+    return out
 
 
 @pytest.mark.parametrize("flip", [False, True])
 def test_side_check_says_which_way_round(flip):
-    ok, flipped, said = check.judge_side(*moves(flip))
-    assert ok and flipped == flip, said
+    ok, cal, said = check.judge_side(steps(Setup(flip=flip)))
+    assert ok and cal.flip == flip, said
 
 
-@pytest.mark.parametrize("problem, words", [(dict(slant=0.6), "square on"), (dict(missing=0.5), "only 50%"),
-                                             (dict(other=0.5), "other hand")])
+def test_side_check_measures_how_the_cameras_stand():
+    setup = Setup(roll=0.15, slant=0.2, k=1.25, late=0.1, fov=75)
+    ok, cal, said = check.judge_side(steps(setup))
+    assert ok, said
+    assert cal.roll == pytest.approx(0.15, abs=0.01)
+    assert cal.cross == pytest.approx(0.2, abs=0.02)
+    assert cal.side_scale == pytest.approx(1.25, abs=0.02)
+    assert cal.delay == pytest.approx(0.1, abs=0.04)
+    assert cal.fov == pytest.approx(75, abs=1.5)
+    assert any("made up for" in words for _, words in said)
+
+
+def test_side_check_copes_with_shaky_readings():
+    ok, cal, said = check.judge_side(steps(Setup(roll=0.15, slant=0.2, k=1.25, late=0.1, fov=75, shake=1)))
+    assert ok, said
+    assert (cal.roll, cal.cross, cal.side_scale, cal.fov) == pytest.approx((0.15, 0.2, 1.25, 75), rel=0.1)
+
+
+@pytest.mark.parametrize("flip", [False, True])
+def test_with_its_calibration_in_and_out_is_exact_however_the_side_camera_stands(flip):
+    setup = Setup(flip=flip, roll=0.15, slant=0.2, k=1.25)
+    ok, cal, said = check.judge_side(steps(setup))
+    m = Mapper(side=True, scale=1, calibration=cal)
+    start = None
+    for i, (forward, right, up) in enumerate([(f, r, u) for f in (0, 60, -40) for r in (0, 90, -70)
+                                              for u in (0, 50)]):
+        m.target(setup.mac(forward, right, up), [setup.side(forward, right, up)])
+        start = m.forward if start is None else start
+        assert m.forward - start == pytest.approx(forward, abs=2)
+
+
+@pytest.mark.parametrize("problem, words", [
+    (dict(setup=Setup(slant=0.6)), "square on"),
+    (dict(setup=Setup(roll=0.5)), "Stand it level"),
+    (dict(setup=Setup(late=0.35)), "with a cable"),
+    (dict(missing=0.5), "only 50%"),
+    (dict(other=0.5), "other hand"),
+])
 def test_side_check_finds_problems(problem, words):
-    ok, _, said = check.judge_side(*moves(**problem))
-    assert not ok and words in said[-1][1]
+    ok, _, said = check.judge_side(steps(**problem))
+    assert not ok and any(words in w for good, w in said if not good), said
 
 
 def test_side_check_wants_a_big_enough_move():
-    in_out, sideways = moves()
-    ok, _, said = check.judge_side(in_out[:5], sideways)
-    assert not ok and "far enough" in said[-1][1]
+    seen = steps()
+    seen["in_out"] = seen["in_out"][:5]
+    ok, cal, said = check.judge_side(seen)
+    assert not ok and cal is None and "far enough" in said[-1][1]
+
+
+def test_side_check_runs_with_two_cameras(screen, monkeypatch, capsys):
+    """A hand that doesn't move can't be measured, so nothing is saved."""
+    keys, frames = screen
+    monkeypatch.setattr(check, "open_camera", lambda source, side=False: FakeCamera(["open_hand.jpg"], seconds=60))
+    monkeypatch.setattr(check, "SIDE_READY", 0.1)
+    monkeypatch.setattr(check, "SIDE_STEPS", [(name, words, 0.4) for name, words, _ in check.SIDE_STEPS])
+    assert not check.check_side(argparse.Namespace(camera="0", side_camera="1"))
+    assert "far enough" in capsys.readouterr().out
+    assert frames[0].shape[:2] == (360, 960) and not calibration.PATH.exists()
+
+
+def test_the_side_check_saves_what_it_measured_for_hand_follow(monkeypatch, tmp_path):
+    ok, cal, said = check.judge_side(steps(Setup(flip=True, roll=0.1)), camera="1")
+    calibration.save(cal)
+    again = calibration.load()
+    assert again.flip and again.roll == pytest.approx(cal.roll) and again.camera == "1" and again.when
+    assert "turned 6°" in again.describe()
 
 
 def test_cameras_check_shows_each_camera_with_its_number(screen, monkeypatch):

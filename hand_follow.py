@@ -9,6 +9,7 @@ from pathlib import Path
 
 import cv2
 
+from roarm_hand import calibration
 from roarm_hand import config as cfg
 from roarm_hand.display import draw
 from roarm_hand.follower import FOLLOWING, HOMING, Follower
@@ -38,7 +39,19 @@ def open_camera(source, side=False):
 def run(link, cap, args, side_cap=None):
     """side_cap: a second camera looking at your hand from the side, if there is one."""
     tracker = HandTracker()
-    mapper = Mapper(args.facing_me, not args.no_depth, args.scale, side_cap is not None, args.side_flip)
+    cal = calibration.load()
+    if cal and cal.fov and cal.camera == args.camera:
+        cfg.CAMERA_FOV = cal.fov        # measured by python check.py side
+    if side_cap is not None and cal:
+        print(f"Using the cameras' calibration from {cal.when}: {cal.describe()}.\n"
+              "If you've moved the iPhone or the Mac since, run python check.py side again.")
+        if args.side_flip and not cal.flip:
+            print("--side-flip disagrees with the calibration, which found the iPhone on your right. "
+                  "Going by the calibration.")
+    elif side_cap is not None:
+        print("Run python check.py side first, so in and out makes up for how the iPhone stands.")
+    mapper = Mapper(args.facing_me, not args.no_depth, args.scale, side_cap is not None, args.side_flip,
+                    cal if side_cap is not None else None)
     peace = PeaceSwitch()
     follower = Follower(link, args.speed, args.gripper_only)
     follower.start()
@@ -86,7 +99,7 @@ def run(link, cap, args, side_cap=None):
             fps = 0.9 * fps + 0.1 / max(now - last, 1e-3)
             last = now
             draw(frame, follower, hand, fps, args.gripper_only, args.facing_me,
-                 (sides, judged, side_picture, side.fps) if side else None, mapper.gain)
+                 (sides, judged, side_picture, side.fps) if side else None, mapper.moves(), mapper.fine)
             cv2.imshow(WINDOW, frame)
 
             key = cv2.waitKey(1) & 0xFF
@@ -95,6 +108,8 @@ def run(link, cap, args, side_cap=None):
             elif key == ord(" "):
                 mapper.reset()
                 follower.toggle()
+            elif key == ord("f"):
+                mapper.fine = not mapper.fine
             elif key == ord("l"):
                 follower.toggle_light()
             elif key == ord("h"):
@@ -140,7 +155,7 @@ def parse_args(argv=None):
     ap.add_argument("--side-camera", metavar="NUMBER",
                     help="a second camera, such as an iPhone, looking at your hand from the side, for exact depth")
     ap.add_argument("--side-flip", action="store_true",
-                    help="use this if the side camera is on your left (python check.py side tells you)")
+                    help="the side camera is on your left; not needed once python check.py side has measured it")
     args = ap.parse_args(argv)
     if not 0.1 <= args.speed <= 1.5:
         ap.error("--speed must be between 0.1 and 1.5")

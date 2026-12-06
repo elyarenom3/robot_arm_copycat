@@ -11,6 +11,7 @@ import cv2
 import mediapipe as mp
 
 from . import config as cfg
+from .calibration import Calibration
 
 MODEL_URL = ("https://storage.googleapis.com/mediapipe-models/hand_landmarker/"
              "hand_landmarker/float16/1/hand_landmarker.task")
@@ -44,6 +45,26 @@ class Hand:
     peace: bool = False # a peace sign: first two fingers up, the other two curled in
     aspect: float = 4 / 3   # the picture's width over its height
     time: float = 0.0   # when the picture was taken, in seconds
+
+
+EDGE = 0.02         # any part of your hand this close to the picture's edge is out of it, or nearly
+WRIST_LOW = 0.88    # your wrist this far down the picture: the camera misjudges your palm
+
+
+def framing(hand):
+    """Short advice if your hand is badly placed in the picture, else "". """
+    if not hand.points:
+        return ""
+    xs, ys = zip(*hand.points)
+    if distance(hand.size, hand.aspect) < 250:
+        return "hand very close to the camera: move it back"
+    if hand.points[0][1] > WRIST_LOW:
+        return "wrist at the bottom edge: raise your hand or tilt the screen back"
+    if min(ys) < EDGE:
+        return "fingers past the top edge: lower your hand or tilt the screen forward"
+    if min(xs) < EDGE or max(xs) > 1 - EDGE:
+        return "hand at the edge: move it towards the middle"
+    return ""
 
 
 def mm_across(size):
@@ -247,15 +268,13 @@ class SidePick:
     """Which of the hands the side camera sees is yours: the one that moves with the hand the front camera
     follows. It can also see your other hand, or something it takes for a hand, and those don't."""
 
-    def __init__(self, flip=False):
-        self.flip = flip
+    def __init__(self, where, lag=SIDE_LAG):
+        """where: where a hand is in the side camera's picture, as (forward, up) in mm. lag: how much later
+        its pictures can arrive than the front camera's (seconds)."""
+        self.where = where
+        self.lag = lag
         self.tracks = []
         self.picked = None
-
-    def where(self, hand):
-        """Where a hand is in the side camera's picture, as (forward, up) in mm from its middle."""
-        mm = mm_across(hand.size)
-        return (hand.x - 0.5) * hand.aspect * mm * (-1 if self.flip else 1), (0.5 - hand.y) * mm
 
     def __call__(self, now, front, hands):
         """now: the front camera's time. front: (forward, up) of the hand it sees, in mm. hands: the hands the
@@ -294,7 +313,7 @@ class SidePick:
         moved, side_moved, _ = compare(front, side)
         if moved < SIDE_MOVED:
             return      # your hand has hardly moved: no telling
-        most = round(SIDE_LAG * (len(times) - 1) / (times[-1] - times[0]))
+        most = round(self.lag * (len(times) - 1) / (times[-1] - times[0]))
         track.agree = max(compare(front[:len(front) - late], side[late:])[2] for late in range(most + 1))
         if side_moved >= SIDE_MOVED / 4 and track.agree >= 0.6:
             track.mine = True
@@ -309,16 +328,20 @@ class Mapper:
     With side=True a second camera looks at the hand from the side, square on to the first. In its picture,
     moving towards or away from the first camera is moving across, which it sees far more exactly than
     the first camera can judge from how big the palm looks. side_flip: towards the first camera is to the
-    left in the side camera's picture, as when it stands on your left."""
+    left in the side camera's picture, as when it stands on your left. calibration: how the side camera stands,
+    as python check.py side measured it, which overrides side_flip."""
 
-    def __init__(self, facing_me=False, use_depth=True, scale=cfg.SCALE, side=False, side_flip=False):
+    def __init__(self, facing_me=False, use_depth=True, scale=cfg.SCALE, side=False, side_flip=False,
+                 calibration=None):
         self.facing_me = facing_me
         self.use_depth = use_depth
         self.scale = scale
         self.side = side
-        self.side_flip = side_flip
+        self.cal = calibration or Calibration(flip=side_flip)
         self.gain = scale           # the scale in use
-        self.pick = SidePick(side_flip)     # kept when you pause: which hand is yours stays known
+        self.fine = False           # moving cfg.FINE times as far, for picking things up
+        # Kept when you pause: which hand is yours stays known.
+        self.pick = SidePick(self.side_place, max(SIDE_LAG, self.cal.delay + 0.1))
         self.fist = False
         self.reset()
 
@@ -340,6 +363,12 @@ class Mapper:
         self.track = None           # the side camera's hand it went by last
         self.sure = None            # (forward, the front camera's guess) when it last knew it went by your hand
         self.labels = []            # (side camera's hand, "yours", "not yours" or "")
+        self.origin = (0.0, 0.0, 0.0)   # added to the target, so that changing how far it moves doesn't jump it
+        self.used = None            # how far it moved for the last target
+
+    def moves(self):
+        """How many times as far as your hand the gripper moves, or None until that's known."""
+        return self.gain and self.gain * (cfg.FINE if self.fine else 1.0)
 
     def gripping(self, hand):
         """Whether the hand is opening or closing, or making a peace sign: cameras misjudge where it is and how
@@ -353,7 +382,16 @@ class Mapper:
         change = statistics.median(openness[-3:]) - statistics.median(openness[:3])
         return hand.peace or (now > then and abs(change) / (now - then) > cfg.GRIP_HOLD)
 
-    def reach(self, hand, sides, size, up):
+    def side_place(self, side, mm=None):
+        """Where a hand is in the side camera's picture, as (forward, up) in mm from its middle, made up for
+        how the side camera stands. mm: how many mm its picture's height spans there."""
+        c = self.cal
+        mm = (mm or mm_across(side.size)) * c.side_scale
+        across, up = (side.x - 0.5) * side.aspect * (-1 if c.flip else 1), 0.5 - side.y
+        cos, sin = math.cos(c.roll), math.sin(c.roll)
+        return (across * cos + up * sin) * mm, (up * cos - across * sin) * mm
+
+    def reach(self, hand, sides, size, up, right):
         """How far forward the hand is, in mm. While the side camera can't see the hand, it goes by how much
         bigger or smaller the palm looks to the front camera since it lost it."""
         if not self.use_depth:
@@ -380,7 +418,7 @@ class Mapper:
                 self.side_mm = Smooth(0.3, 0.0)
             side = track.hand
             mm = self.side_mm(mm_across(side.size), side.time)
-            seen = (side.x - 0.5) * side.aspect * mm * (-1 if self.side_flip else 1)
+            seen = self.side_place(side, mm)[0] - self.cal.cross * right
             # The side camera stays put, so the offset from when it first saw your hand is exact even after
             # losing it. But if your hand seems to have jumped, it went by something else: start from here.
             back = self.lost is not None or track is not self.track
@@ -413,13 +451,16 @@ class Mapper:
             self.gain = sweep_scale(hand, size)
         right = (x - 0.5) * hand.aspect * mm_across(size)
         down = (y - 0.5) * mm_across(size)
-        forward = self.reach(hand, sides, size, -down)
+        forward = self.reach(hand, sides, size, -down, right)
         if self.side:
             forward, = self.still_side((forward,), hold, opened, hand.time)
         right, down, forward = (f(v, hand.time) for f, v in zip(self.smooth, (right, down, forward)))
-        s = self.gain
         # Your right is the arm's right when it faces the same way as you. Towards the camera is forward.
-        target = {"hand": (forward * s, (right if self.facing_me else -right) * s, -down * s)}
+        where, s = (forward, right if self.facing_me else -right, -down), self.moves()
+        if self.used is not None and s != self.used:    # carries on from where it is, at the new scale
+            self.origin = tuple(o + w * (self.used - s) for o, w in zip(self.origin, where))
+        self.used = s
+        target = {"hand": tuple(o + w * s for o, w in zip(self.origin, where))}
         if hand.openness <= cfg.FIST:
             self.fist = True
         elif hand.openness >= cfg.LET_GO and not hand.peace:

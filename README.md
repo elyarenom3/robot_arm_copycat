@@ -36,7 +36,7 @@ Do these in order, and only go on when one passes.
    pytest
    ```
 
-2. **Webcam.** Checks that your own hand is seen opening and closing. No arm needed.
+2. **Webcam.** Checks that your own hand is seen opening and closing, that it's well placed in the picture, and that the camera reads it steadily. No arm needed.
 
    ```bash
    python check.py camera
@@ -78,9 +78,12 @@ python hand_follow.py
 
 Click the video window, hold up your hand, and press SPACE. Nothing moves until you do. The arm stays where it is when you press SPACE, and from then on moves the way your hand moves. How far it moves for each cm your hand does depends on how far your hand is from the camera when you press SPACE. It's set so that moving your hand from one side of the picture to the other swings the arm from one side to the other. The video shows it, for example "arm moves x1.8": 1.8 cm for each cm your hand moves, and 1.8 times as fast. Press SPACE with your open hand towards the camera, where you'll steer from. If your hand goes past where the arm can reach, the arm waits at the edge and comes back as soon as your hand does. To move your hand somewhere more comfortable without moving the arm, press SPACE, move your hand, and press SPACE again.
 
+To pick something up, swing the arm over it, then press F (fine). From then on the arm moves half as far and half as fast for each cm your hand moves, from where it is, without jumping. The video shows FINE at the top. Close your hand to grip, and press F again to move it away at full scale.
+
 | Key | Does |
 | --- | --- |
 | SPACE | start or pause |
+| F | fine: the arm moves half as far for picking things up; press again for full scale |
 | H | go back to the start pose, then pause (the gripper keeps hold of anything in it) |
 | W / S | tilt the gripper up / down |
 | A / D | turn the jaws a bit further, on top of your hand |
@@ -92,12 +95,12 @@ Click the video window, hold up your hand, and press SPACE. Nothing moves until 
 | `--facing-me` | use this if the arm faces you; normally it should face the same way you do |
 | `--no-depth` | don't reach in and out with hand distance, which is easier at first |
 | `--speed 0.4` | slower (0.1 to 1.5) |
-| `--scale 0.5` | the gripper moves half as far as your hand, for fine work; `1` exactly as far, `2` twice as far. Without it, it's worked out when you press SPACE |
+| `--scale 0.5` | the gripper moves half as far as your hand; `1` exactly as far, `2` twice as far. Without it, it's worked out when you press SPACE. F halves whichever it is |
 | `--camera 1` | another camera; on a Mac, camera 0 is sometimes a nearby iPhone |
 | `--serial PORT` | choose the USB port if it isn't found automatically |
 | `--ip 192.168.4.1` | use the arm's WiFi instead of USB |
 | `--side-camera 1` | a second camera looking at your hand from the side, for exact in and out; see below |
-| `--side-flip` | the side camera is on your left; `python check.py side` tells you |
+| `--side-flip` | the side camera is on your left; not needed once `python check.py side` has measured it |
 
 ## Exact in and out with an iPhone
 
@@ -114,13 +117,22 @@ One webcam can only guess how far away your hand is from how big your palm looks
    ```
 
 6. **Turn off Center Stage.** With a camera in use (leave the window from step 5 open), open the Video menu in the Mac's menu bar and check Center Stage is off, for both cameras. It pans and zooms to follow you, which looks like your hand moving.
-7. **Check it.** Hold your hand up with your palm towards the Mac. The window asks you to move it towards the Mac and back, then left and right. It says whether the iPhone sees your hand, whether it's square on, and the exact command to run:
+7. **Calibrate.** Hold your hand up with your palm towards the Mac. The window asks you to hold it still, then move it towards the Mac and back, left and right, and up and down. That takes about half a minute. From that it measures how the two cameras stand, and says what to fix:
+
+   - whether the iPhone sees your hand, and only your hand;
+   - whether your hand is well placed in both pictures, and the Mac's camera reads it steadily;
+   - which side of you the iPhone is on, so you don't need `--side-flip`;
+   - how far the iPhone is turned about its lens, and how far it's off square to the Mac's camera. Up to 20° and 25° are made up for; more than that, it asks you to straighten it;
+   - how the two cameras' distances compare, and how wide the Mac's camera really sees;
+   - how late the iPhone's picture arrives.
+
+   It saves what it measured in `camera_calibration.json`, which `hand_follow.py` uses from then on, and prints the command to run. Calibrate again whenever you move the iPhone or the Mac.
 
    ```bash
    python check.py side --side-camera 1
    ```
 
-8. **Run it** with what the check printed, for example:
+8. **Run it** with what the calibration printed, for example:
 
    ```bash
    python hand_follow.py --side-camera 1
@@ -180,8 +192,9 @@ If the arm jitters or jerks, even in the air, run `python check.py circles`. The
 
 - The arm's own weight makes it stop 2 cm or so short. When it holds still for half a second, it nudges itself the rest of the way. `python check.py move` shows how close it gets.
 - The webcam judges distance by how big your palm looks, so keep your palm facing the camera: tilting it reads as moving in or out by up to a tenth of the distance. Opening and closing your hand doesn't move the arm: curling your fingers shifts where the camera thinks your palm is, so the arm holds still while your hand opens or closes, then carries on from there. Use `--no-depth` when you don't need to reach in and out, or [an iPhone](#exact-in-and-out-with-an-iphone) for exact in and out.
-- Make the distances right for your hand and camera, in `roarm_hand/config.py`. Set `PALM` to your palm's length, from the crease of your wrist to the knuckle of your middle finger. Then hold your hand still and compare the distance shown on the video with a tape measure: if it reads too far, raise `CAMERA_FOV`; too close, lower it.
-- `--scale 0.5` halves your hand's shake along with its movements. Use good light and a plain background.
+- `python check.py side` measures how wide the Mac's camera sees, so in and out matches left and right; it's used instead of `CAMERA_FOV` in `roarm_hand/config.py`. `PALM`, your palm's length from the crease of your wrist to the knuckle of your middle finger, only changes the distance shown on the video, and how far the arm moves with a fixed `--scale`.
+- The video warns you in orange when your hand is badly placed, for example with your wrist at the bottom edge. Move your hand, or tilt the screen, until the warning goes.
+- F (fine) halves your hand's shake along with its movements; `FINE` in `roarm_hand/config.py` sets how much. Use good light and a plain background.
 - If moving your hand across the picture doesn't swing the arm far enough to each side, raise `SWEEP` in `roarm_hand/config.py`; if it swings it too far, lower it.
 - If the arm shakes while your hand is still, lower the first number in `SMOOTH` (or `SMOOTH_DEPTH` for in and out). If it lags behind quick moves, raise the second number.
 - If a fist doesn't shut the gripper, `python check.py camera` shows how your fist reads. `FIST` should be a bit above that.
@@ -210,6 +223,9 @@ The torch is whatever is plugged into the arm's 12 V light port.
 | `python check.py cameras` doesn't show the iPhone | lock it and stand it still with its back cameras facing you; plug it in with USB; check Continuity Camera is on and both are signed in to the same Apple Account |
 | The side picture pans or zooms by itself | turn off Center Stage in the Video menu in the menu bar |
 | "the side camera saw your hand only ...%" | your hand should be in the middle of its picture, 40 to 60 cm away, with light on it and a plain background behind |
+| `python check.py side` says the iPhone is turned or off square | stand it on a flat surface, upright, and turn it to look straight across your hand, at right angles to the Mac's camera; then calibrate again |
+| `python check.py side` says the iPhone's picture arrives late | plug it into the Mac with a cable, and close other apps using the camera |
+| The arm reaches in and out wrongly with an iPhone, after it worked | the iPhone or the Mac moved: calibrate again with `python check.py side` |
 | "side: not your hand", or the arm doesn't reach in and out with an iPhone | the iPhone sees something that doesn't move with your hand, usually your other hand resting in its view. Move it out of view, or move the iPhone. The small picture shows what it takes for a hand |
 | The USB disconnects partway through | plug the arm straight into the laptop, not through a hub or dock, with a short data cable, and check the 12 V supply is the arm's own |
 | The gripper doesn't fully open or close | run `python check.py camera` and use the numbers it suggests |
@@ -232,6 +248,7 @@ The torch is whatever is plugged into the arm's 12 V light port.
 | `roarm_hand/link.py` | talks to the arm over USB or WiFi |
 | `roarm_hand/sim.py` | the pretend arm |
 | `roarm_hand/side.py` | reads a second camera looking from the side |
+| `roarm_hand/calibration.py` | how the cameras stand, as `python check.py side` measured it |
 | `roarm_hand/display.py` | draws on the video |
 
 The joint angles are worked out here, not on the arm, because the arm's own coordinate commands don't check that a point is reachable. The hand photos in `tests/data` come from MediaPipe's public test images.
